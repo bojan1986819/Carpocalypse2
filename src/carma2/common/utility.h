@@ -21,6 +21,16 @@ extern double C2_HOOK_FASTCALL sqr(double pN);
 
 extern int C2_HOOK_FASTCALL IRandomBetween(int pA, int pB);
 
+/* Port: random numbers for a sound whose start depends on whether another sound is still playing come from
+ * a series of their own, so the game's own series does not depend on the sound threads' timing. */
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+extern int gC2_sound_random;
+extern int C2SoundRand(void);
+#define C2_SOUND_RANDOM(on) (gC2_sound_random = (on))
+#else
+#define C2_SOUND_RANDOM(on)
+#endif
+
 extern int C2_HOOK_FASTCALL PercentageChance(int pC);
 
 extern int C2_HOOK_FASTCALL IRandomPosNeg(int pN);

@@ -60,10 +60,10 @@ extern const double gDOUBLE_0058a8c0;
 const br_scalar gFLOAT_00589954 = 0.0f;
 
 // GLOBAL: CARMA2_HW 0x0058a414
-const br_scalar gFLOAT_0058a414 = 39.2699f;
+const br_scalar gFLOAT_0058a414 = 39.2699089f;
 
 // GLOBAL: CARMA2_HW 0x0058a420
-const br_scalar gFLOAT_0058a420 = 78.5398f;
+const br_scalar gFLOAT_0058a420 = 78.5398178f;
 
 #define PHYSICS_BUFFER_PART_SIZE 40000
 #define PHYSICS_BUFFER_OTHER_SIZE 50000
@@ -1593,6 +1593,11 @@ void C2_HOOK_FASTCALL ReadMechanicsShapes(tPhysics_shape** pShape, FILE* pF) {
 
             /* number of points */
             count_points = GetAnInt(pF);
+#ifndef CARPOCALYPSE2_MATCHING
+            if (count_points < 3) { /* AllocateShapePolyhedron counts on 2 * (points - 2) planes */
+                FatalError(kFatalError_ShapeDataIsWrong);
+            }
+#endif
             if (count_points > 32) { /* FIXME: magic number */
                 sprintf(s, "Ow! Physics shape is mad (having %d points is silly)", count_points);
                 PDFatalError(s);
@@ -1629,6 +1634,12 @@ void C2_HOOK_FASTCALL ReadMechanicsShapes(tPhysics_shape** pShape, FILE* pF) {
                 GetThreeFloats(pF, &points[j].v[0], &points[j].v[1], &points[j].v[2]);
             }
             count_lines = GetAnInt(pF);
+#ifndef CARPOCALYPSE2_MATCHING
+            /* FUN_004287a0 has room for the edges of one shape: 186 */
+            if (count_points < 0 || count_lines < 0 || count_lines > 186) {
+                FatalError(kFatalError_ShapeDataIsWrong);
+            }
+#endif
             shape = (tPhysics_shape*)AllocateWireFrameCollisionShape(count_points, count_lines, kMem_collision_shape);
 
             for (j = 0; j < count_points; j++) {
@@ -1638,6 +1649,11 @@ void C2_HOOK_FASTCALL ReadMechanicsShapes(tPhysics_shape** pShape, FILE* pF) {
                 int index1, index2;
 
                 GetPairOfInts(pF, &index1, &index2);
+#ifndef CARPOCALYPSE2_MATCHING
+                if (index1 < 0 || index1 >= count_points || index2 < 0 || index2 >= count_points) {
+                    index1 = index2 = 0; /* no edge, instead of points beyond the list */
+                }
+#endif
                 shape->wireframe.wireframe.lines[j].index1 = index1;
                 shape->wireframe.wireframe.lines[j].index2 = index2;
             }
@@ -1729,7 +1745,11 @@ tPhysicsError C2_HOOK_FASTCALL ProcessTetrahedronPolyhedronCollisionShape(tColli
     first_non_colinear = 0;
     while (ArePointsColinear(&pPolyhedron->points[first_non_colinear + 0], &pPolyhedron->points[first_non_colinear + 1], &pPolyhedron->points[first_non_colinear + 2])) {
         first_non_colinear++;
+#ifdef CARPOCALYPSE2_MATCHING
         if (first_non_colinear == pPolyhedron->count_points - 3) {
+#else
+        if (first_non_colinear >= pPolyhedron->count_points - 3) {
+#endif
             return ePhysicsError_UnknownShapeType;
         }
     }
@@ -2054,7 +2074,7 @@ int C2_HOOK_CDECL ComparePolyhedronPointIndicesToNormal(const int* pIndex1, cons
     s2 = BrVector3LengthSquared(&tv2);
     if (s1 < s2) {
         return -1;
-    } else if (s2 > s1) {
+    } else if (s1 > s2) {
         return 1;
     }
     return 0;
@@ -2112,6 +2132,18 @@ tPhysicsError C2_HOOK_FASTCALL AddPolyhedronCollisionShapePlanes(tCollision_shap
     read_idx = 2;
     write_idx = 1;
     for (i = 1; i < pPolyhedron->count_points; ) {
+#ifndef CARPOCALYPSE2_MATCHING
+        /* Port: with nothing left to drop (points in a line, or not numbers) the original walks
+         * write_idx below the start of indices_buffer and reads stray indices (Vita 00.95: data
+         * abort in a collision). Leave this point out instead. */
+        if (write_idx < 1) {
+            write_idx = 1;
+            new_count_points = 1;
+            read_idx += 1;
+            i++;
+            continue;
+        }
+#endif
         BrVector3Sub(&tv1, &pPolyhedron->points[indices_buffer[write_idx]], &pPolyhedron->points[indices_buffer[write_idx - 1]]);
         BrVector3Sub(&tv2, &pPolyhedron->points[indices_buffer[read_idx]], &pPolyhedron->points[indices_buffer[write_idx]]);
 
@@ -3697,7 +3729,7 @@ void C2_HOOK_FASTCALL InternalPrepareObject(tPhysics_object* pObject) {
             BrMatrix34Copy(&pObject->transform_matrix, &pObject->actor->t.t.mat);
         }
         differ = 0;
-        for (j = 3; j >= 1 && !differ; j--) {
+        for (j = 3; j >= 0 && !differ; j--) {
             for (i = 0; i < 3; i++) {
                 if (pObject->transform_matrix.m[j][i] != pObject->actor->t.t.mat.m[j][i]) {
                     pObject->disable_move_rotate = 0;
@@ -4188,7 +4220,7 @@ void C2_HOOK_FASTCALL MakeObjectDoSomething(tPhysics_object* pObject, tPhysics_o
     C2_HOOK_STATIC_ASSERT_STRUCT_OFFSET(tPhysics_object, parent, 0x228);
 
     if (pObject->disable_move_rotate) {
-        while (pObject->parent != NULL && pObject->parent->physics_joint1 != NULL && pObject->parent->physics_joint1->type != eJoint_none) {
+        while (pObject->parent != NULL && pObject->physics_joint1 != NULL && pObject->physics_joint1->type != eJoint_none) {
             pObject = pObject->parent;
         }
         pObject->box_face_ref = gFace_num__car - 2;
@@ -4488,12 +4520,69 @@ extern unsigned long long C2VitaGLTicksNS(void);
 unsigned long long C2VitaPhysCollideNS, C2VitaPhysChangedNS;
 unsigned long long C2VitaPhysPreNS, C2VitaPhysMungeNS, C2VitaPhysPostNS, C2VitaPhysFlushNS;
 unsigned C2VitaPhysIterations;
+#include "../platform/sdl3/vita_pairjobs.h"
 /* inside DoCollisions (FUN_004bd9e0): track faces near each object, object-vs-faces, object-vs-object */
 unsigned long long C2VitaPhysBoxNS, C2VitaPhysFaceCollNS, C2VitaPhysObjCollNS;
+unsigned long long C2VitaPhysMatrixNS, C2VitaPhysSolveNS, C2VitaPhysForcesNS, C2VitaPhysOverlapNS;
+unsigned C2VitaPhysRowsMax;
 unsigned C2VitaPhysBoxFaces, C2VitaPhysDetects, C2VitaPhysPairs, C2VitaPhysHinges, C2VitaPhysPasses;
-#define C2_PHYS_T(acc, stmt) do { unsigned long long c2_t = C2VitaGLTicksNS(); stmt; acc += C2VitaGLTicksNS() - c2_t; } while (0)
+/* C2_TEST_PHYSTIME=1: the times inside the collisions too. A physics tick asks for the time some 600 times then,
+ * which is almost 1 ms by itself. */
+int C2VitaPhysTiming(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("C2_TEST_PHYSTIME") != NULL;
+    return on;
+}
+#define C2_PHYS_T(acc, stmt) do { if (C2VitaPhysTiming()) { unsigned long long c2_t = C2VitaGLTicksNS(); stmt; \
+    acc += C2VitaGLTicksNS() - c2_t; } else { stmt; } } while (0)
 #else
 #define C2_PHYS_T(acc, stmt) stmt
+#endif
+#ifdef C2_COLL_STAGES
+/* Measuring build: what each step of the two collision tests costs. From C2_TEST_COLLSTAGES on (number of a test) 200
+ * tests are repeated 40 times for every step; a step ends the test early (C2CollStage in raycast.c and finteray.c). */
+int C2CollStage;
+const char C2StagePad[24000] = { 1 }; /* vita-elf-create needs room behind the first segment */
+void C2CollStages(int pKind, tPhysics_object* pObject1, tPhysics_object* pObject2) {
+    extern void C2VitaLog(const char* format, ...);
+    static int from = -1, seen[2];
+    static unsigned long long sum[2][12];
+    static char scratch[0x60 * 48];
+    static const int stages[12] = { 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 9, 0 };
+    static unsigned skipped, counted[4], faces;
+    tPhysics_object save1 = *pObject1;
+    int s, n;
+    if (from < 0) from = getenv("C2_TEST_COLLSTAGES") != NULL ? atoi(getenv("C2_TEST_COLLSTAGES")) : 0;
+    if (pKind == 0 && pObject1->box_face_end - pObject1->box_face_start < 6) return; /* the dear ones */
+    if (((const volatile char*)C2StagePad)[from & 1023] == 7) return; /* keeps it */
+    if (from == 0 || (pKind == 0 && ++skipped % 16 != 0) || ++seen[pKind] < from || seen[pKind] > from + 200) return;
+    if (seen[pKind] == from + 200) {
+        C2VitaLog("COLLCOUNT per test: faces=%.1f face edges=%.1f fours far=%.1f tested=%.1f all apart=%.1f\n", faces / 200.0, counted[0] / 200.0,
+            counted[1] / 200.0, counted[2] / 200.0, counted[3] / 200.0);
+        for (s = 0; s < 12; s++) C2VitaLog("COLLSTAGE kind=%d stage=%d us=%.2f\n", pKind, stages[s], sum[pKind][s] / 200.0 / 40.0 / 1000.0);
+        return;
+    }
+    if (pKind == 0) {
+        extern unsigned C2CollStageCount[4];
+        unsigned before[4];
+        memcpy(before, C2CollStageCount, sizeof(before));
+        pObject1->field_0xed = save1.field_0xed;
+        FUN_004228b0(pObject1, scratch, 0);
+        for (s = 0; s < 4; s++) counted[s] += C2CollStageCount[s] - before[s];
+        faces += pObject1->box_face_end - pObject1->box_face_start;
+    }
+    for (s = 0; s < 12; s++) {
+        unsigned long long t = C2VitaGLTicksNS();
+        C2CollStage = stages[s];
+        for (n = 0; n < 40; n++) {
+            if (pKind == 0) { pObject1->field_0xed = save1.field_0xed; FUN_004228b0(pObject1, scratch, 0); }
+            else FUN_00425ca0(pObject1, pObject2, scratch, 0);
+        }
+        sum[pKind][s] += C2VitaGLTicksNS() - t;
+    }
+    C2CollStage = 0;
+    pObject1->field_0xed = save1.field_0xed;
+}
 #endif
 
 #ifndef CARPOCALYPSE2_MATCHING
@@ -6775,7 +6864,7 @@ int C2_HOOK_FASTCALL SetUpQuickHingeData(tPhysics_object** pObject_list, tPhysic
         next_obj = obj->field183_0x1d8;
         old_count = count;
         list_head = *pObject_list;
-        AppendOverlappingObjects(obj, list_head, &overlap_head);
+        C2_PHYS_T(C2VitaPhysOverlapNS, AppendOverlappingObjects(obj, list_head, &overlap_head));
         count = FUN_004bd9e0(obj, &overlap_head, pBuffer1, count, pWorld_callbacks, list_head);
         if (gNet_mode == 2 && obj->field_0xf0 == 1 && count > old_count) {
             dx = obj->transform_matrix.m[3][0] - ((float*)&obj->field_0xbc[0x24])[0];
@@ -6932,7 +7021,7 @@ int C2_HOOK_FASTCALL SetUpQuickHingeData(tPhysics_object** pObject_list, tPhysic
     a_c = solve_a + joint_rows;
     b_c = solve_b + joint_rows;
     rows_c = rows + joint_rows;
-    FUN_004bf490((int*)gPhysics_buffer3_ptr, 100, (int*)rows, nrows);
+    C2_PHYS_T(C2VitaPhysMatrixNS, FUN_004bf490((int*)gPhysics_buffer3_ptr, 100, (int*)rows, nrows));
 
     obj = pObject;
     do {
@@ -7063,7 +7152,13 @@ int C2_HOOK_FASTCALL SetUpQuickHingeData(tPhysics_object** pObject_list, tPhysic
     }
 
     FUN_004b77b0((int*)solve_b, (int*)rows, joint_rows);
+#ifdef __vita__
+    if ((unsigned)nrows > C2VitaPhysRowsMax) C2VitaPhysRowsMax = nrows;
+    C2_PHYS_T(C2VitaPhysSolveNS, idx = FUN_004c3b60((float*)gPhysics_buffer3_ptr, solve_b, solve_a, nrows, 100, (int)(uintptr_t)solve_flags, (int*)solve_other, joint_rows, contact_count, (undefined4)(uintptr_t)groups, group_count));
+    if (idx != 0) {
+#else
     if (FUN_004c3b60((float*)gPhysics_buffer3_ptr, solve_b, solve_a, nrows, 100, (int)(uintptr_t)solve_flags, (int*)solve_other, joint_rows, contact_count, (undefined4)(uintptr_t)groups, group_count) != 0) {
+#endif
         gINT_006940a4++;
     }
 
@@ -7132,7 +7227,7 @@ int C2_HOOK_FASTCALL SetUpQuickHingeData(tPhysics_object** pObject_list, tPhysic
             obj = obj->field183_0x1d8;
         } while (obj != pObject);
         if (changed) {
-            FUN_004bf490((int*)gPhysics_buffer3_ptr, 100, (int*)rows, nrows);
+            C2_PHYS_T(C2VitaPhysMatrixNS, FUN_004bf490((int*)gPhysics_buffer3_ptr, 100, (int*)rows, nrows));
             FUN_004c3b60((float*)gPhysics_buffer3_ptr, solve_b, solve_a, nrows, 100, (int)(uintptr_t)solve_flags, (int*)solve_other, joint_rows, contact_count, (undefined4)(uintptr_t)groups, group_count);
         }
     }
@@ -7155,7 +7250,7 @@ int C2_HOOK_FASTCALL SetUpQuickHingeData(tPhysics_object** pObject_list, tPhysic
     }
     gINT_00692dc8 = 0;
     if (pWorld_callbacks->process_forces != NULL) {
-        pWorld_callbacks->process_forces(pBuffer1, a_c, total);
+        C2_PHYS_T(C2VitaPhysForcesNS, pWorld_callbacks->process_forces(pBuffer1, a_c, total));
     }
     if (gINT_00692dc8 == 0) {
         if (pWorld_callbacks->process_joint_forces != NULL) {
@@ -7603,11 +7698,11 @@ int C2_HOOK_FASTCALL FUN_004bca10(tPhysics_object* pObject, undefined4* pCollisi
                             cross.v[2] = limit->parent.v[1] * other_point.v[0] - limit->parent.v[0] * other_point.v[1];
                             length = sqrtf(cross.v[0] * cross.v[0] + cross.v[1] * cross.v[1] + cross.v[2] * cross.v[2]);
                             if (length <= gDOUBLE_0058a810) {
-                                BrMatrix34ApplyV(&transformed, &pObject->v, &pObject->transform_matrix);
+                                BrMatrix34ApplyV(&transformed, &pObject->omega, &pObject->transform_matrix);
                                 BrMatrix34TApplyV(&contact->field_0x38, &transformed, &other->transform_matrix);
-                                contact->field_0x38.v[0] -= other->v.v[0];
-                                contact->field_0x38.v[1] -= other->v.v[1];
-                                contact->field_0x38.v[2] -= other->v.v[2];
+                                contact->field_0x38.v[0] -= other->omega.v[0];
+                                contact->field_0x38.v[1] -= other->omega.v[1];
+                                contact->field_0x38.v[2] -= other->omega.v[2];
                                 length = sqrtf(contact->field_0x38.v[0] * contact->field_0x38.v[0]
                                         + contact->field_0x38.v[1] * contact->field_0x38.v[1]
                                         + contact->field_0x38.v[2] * contact->field_0x38.v[2]);
@@ -8049,6 +8144,30 @@ void C2_HOOK_FASTCALL SetFieldF0Tree(tPhysics_object* pObject, int pValue) {
 }
 #pragma auto_inline(on)
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+/* Which of two objects of a group tests the pair. The original compares their addresses, which depend here on what the
+ * sound threads allocated meanwhile, so the same race could go two ways. The objects are numbered instead, in the
+ * order in which they are first compared (in unused bytes of the object, 0: no number yet). */
+static int C2ObjectBefore(tPhysics_object* a, tPhysics_object* b) {
+    static tU16 last;
+    tU16 number_a, number_b;
+    memcpy(&number_a, &a->field_0x4d5[1], sizeof(number_a));
+    memcpy(&number_b, &b->field_0x4d5[1], sizeof(number_b));
+    if (number_a == 0 && last < 0xffff) {
+        number_a = ++last;
+        memcpy(&a->field_0x4d5[1], &number_a, sizeof(number_a));
+    }
+    if (number_b == 0 && last < 0xffff) {
+        number_b = ++last;
+        memcpy(&b->field_0x4d5[1], &number_b, sizeof(number_b));
+    }
+    return number_a != number_b ? number_a < number_b : (uintptr_t)a < (uintptr_t)b;
+}
+#define C2_OBJECT_BEFORE(a, b) C2ObjectBefore(a, b)
+#else
+#define C2_OBJECT_BEFORE(a, b) ((uintptr_t)(a) < (uintptr_t)(b))
+#endif
+
 // C2PORT-NONMATCHING: best 42.69% | difftest PASS 2000 trials (spec difftest/specs/004bd9e0_FUN_004bd9e0.json) | reason VC5 register allocation and stack layout
 // FUNCTION: CARMA2_HW 0x004bd9e0
 int C2_HOOK_FASTCALL FUN_004bd9e0(tPhysics_object* pObject, tPhysics_object** pReduced_objects, void* pCollision_contacts, int pCollision_count, tWorld_callbacks* pWorld_callbacks, tPhysics_object* pContext) {
@@ -8077,9 +8196,31 @@ int C2_HOOK_FASTCALL FUN_004bd9e0(tPhysics_object* pObject, tPhysics_object** pR
     gReduced_object_list = NULL;
     gINT_006940ac = 0;
 
+#ifdef C2_COLL_STAGES
+    C2CollStages(0, pObject_register, NULL);
+#endif
+#ifdef __vita__
+    if (C2VitaPairJobs > 0) {
+        C2VitaPairBegin();
+        for (fVar2 = *pReduced_register; fVar2 != NULL; fVar2 = (tPhysics_object*)fVar2->field_0x234) {
+            /* as in the loop below, without the objects that need their velocities (flag 0x100) */
+            if (fVar2 != pObject_register
+                    && (pObject_register->field_0x1dc == 0 || fVar2->field_0x1dc != pObject_register->field_0x1dc || C2_OBJECT_BEFORE(pObject_register, fVar2))
+                    && pObject_register->parent != fVar2 && fVar2->parent != pObject_register
+                    && (pObject_register->field_0x1a0 & fVar2->field_0x1a4) == 0
+                    && (pObject_register->field_0x1a4 & fVar2->field_0x1a0) == 0
+                    && ((pObject_register->flags | fVar2->flags) & (4 | 0x100)) == 0) {
+                C2VitaPairAdd(pObject_register, fVar2);
+            }
+        }
+    }
+#endif
     C2_PHYS_T(C2VitaPhysFaceCollNS, iVar6 = FUN_004228b0(pObject_register, pCollision_contacts, pCollision_count));
     if (iVar6 != 0) {
         if (pObject_register->field_0xf0 == 2) {
+#ifdef __vita__
+            C2VitaPairEnd();
+#endif
             iVar1 = (int)pObject_register->parent;
             fVar3 = pObject_register;
             while (iVar1 != 0) {
@@ -8107,7 +8248,7 @@ int C2_HOOK_FASTCALL FUN_004bd9e0(tPhysics_object* pObject, tPhysics_object** pR
     iVar6 = pCollision_count;
     for (fVar2 = *pReduced_register; fVar2 != NULL; fVar2 = (tPhysics_object*)fVar2->field_0x234) {
         if (fVar2 != pObject_register
-                && ((pObject_register->field_0x1dc == 0 || fVar2->field_0x1dc != pObject_register->field_0x1dc || (uintptr_t)pObject_register < (uintptr_t)fVar2)
+                && ((pObject_register->field_0x1dc == 0 || fVar2->field_0x1dc != pObject_register->field_0x1dc || C2_OBJECT_BEFORE(pObject_register, fVar2))
                     && pObject_register->parent != fVar2 && fVar2->parent != pObject_register)) {
             if (((pObject_register->field_0x1a0 & fVar2->field_0x1a4) == 0
                     && (pObject_register->field_0x1a4 & fVar2->field_0x1a0) == 0
@@ -8120,9 +8261,22 @@ int C2_HOOK_FASTCALL FUN_004bd9e0(tPhysics_object* pObject, tPhysics_object** pR
 #ifdef __vita__
             if (!bVar4) {
                 C2VitaPhysPairs++;
+#ifdef C2_COLL_STAGES
+                C2CollStages(1, pObject_register, fVar2);
+#endif
+                if (C2VitaPairJobs > 0 && C2VitaPairIsClear(fVar2)) {
+                    if (C2VitaPairJobs == 1) {
+                        continue;
+                    }
+                    *(int*)&local_4 = FUN_00425ca0(pObject_register, fVar2, pCollision_contacts, iVar6);
+                    if (*(int*)&local_4 != 0) C2VitaPairWrong();
+                } else
                 C2_PHYS_T(C2VitaPhysObjCollNS, *(int*)&local_4 = FUN_00425ca0(pObject_register, fVar2, pCollision_contacts, iVar6));
             }
             if (!bVar4 && *(int*)&local_4 != 0) {
+                if (C2VitaPairJobs > 0 && (pObject_register->field_0xf0 == 2 || fVar2->field_0xf0 == 2 || fVar2->disable_move_rotate)) {
+                    C2VitaPairEnd(); /* it moves objects: the main thread tests the others itself */
+                }
 #else
             if (!bVar4 && (*(int*)&local_4 = FUN_00425ca0(pObject_register, fVar2, pCollision_contacts, iVar6), *(int*)&local_4 != 0)) {
 #endif
@@ -8166,6 +8320,9 @@ int C2_HOOK_FASTCALL FUN_004bd9e0(tPhysics_object* pObject, tPhysics_object** pR
         }
     }
 
+#ifdef __vita__
+    if (C2VitaPairJobs > 0) C2VitaPairEnd();
+#endif
     pCollision_count = iVar6;
     for (fVar2 = pObject_register->child; fVar2 != NULL; fVar2 = fVar2->next) {
         if (fVar2->physics_joint1 != NULL && fVar2->physics_joint1->type != 0) {
@@ -8186,7 +8343,7 @@ int C2_HOOK_FASTCALL FUN_004bd9e0(tPhysics_object* pObject, tPhysics_object** pR
             }
             *pfVar5 = NULL;
             *pfVar8 = *(tPhysics_object**)&local_4;
-            pCollision_count = FUN_004bd9e0(fVar2, pReduced_register, pCollision_contacts, pCollision_count, pWorld_callbacks, pContext);
+            pCollision_count = FUN_004bd9e0(fVar2, pfVar8, pCollision_contacts, pCollision_count, pWorld_callbacks, pContext);
         }
     }
     return pCollision_count;
@@ -10305,6 +10462,9 @@ void C2_HOOK_FASTCALL DoCollisions(tPhysics_object** pObject_list, tWorld_callba
     pBuf1 = bufA;
     pBuf2 = bufB;
 
+#ifdef __vita__
+    C2VitaPairTick(1);
+#endif
     ClearPhysicsScratchSpace();
 
     gINT_006940a0 = 1;
@@ -10399,6 +10559,9 @@ void C2_HOOK_FASTCALL DoCollisions(tPhysics_object** pObject_list, tWorld_callba
         }
     } while (gPrepared_objects != 0);
 
+#ifdef __vita__
+    C2VitaPairTick(0);
+#endif
     for (i = 0, contact = gCollision_contacts; i < gINT_00692ddc; i++, contact++) {
         RotateObjectFirstOrder(contact, pWorld_callbacks);
     }
@@ -10617,7 +10780,7 @@ void C2_HOOK_FASTCALL ChangedObjectsCallbacks(tPhysics_object* pObjects, tPhysic
             if (!(owner->field_0x04 & 0x4)) {
                 continue;
             }
-            for (child = pObject->child; child != NULL; child = child->next) {
+            for (child = pObject; child != NULL; child = child->child) {
                 PipeSinglePHILObject(child);
             }
         }
@@ -10718,24 +10881,24 @@ int C2_HOOK_FASTCALL GetObjectNetworkStuff(tPhysics_object* pObject, tU8* pBuffe
         *(float*)&pSize = pObject->omega.v[0] * joint->hinge_axis.v[0]
             + pObject->omega.v[1] * joint->hinge_axis.v[1]
             + pObject->omega.v[2] * joint->hinge_axis.v[2];
-        if (*(float*)&pSize > 39.2699f) {
-            *(float*)&pSize = 39.2699f;
+        if (*(float*)&pSize > 39.2699089f) {
+            *(float*)&pSize = 39.2699089f;
         }
-        if (*(float*)&pSize < -39.2699f) {
-            *(float*)&pSize = -39.2699f;
+        if (*(float*)&pSize < -39.2699089f) {
+            *(float*)&pSize = -39.2699089f;
         }
-        ((tU16*)pBuffer)[1] = (tU16)((*(float*)&pSize + 39.2699f) * 0.0127324f * 65534.f - 0.5f);
+        ((tU16*)pBuffer)[1] = (tU16)((*(float*)&pSize + 39.2699089f) * 0.0127323959f * 65534.f + 0.5f);
         pObject = (tPhysics_object*)((tU8*)pObject + 0x8c);
         BrMatrix34ToQuat(&quat, (br_matrix34*)pObject);
         {
-            float q = quat.z;
+            float q = quat.x;
             if (q > 1.0f) {
                 q = 1.0f;
             }
             if (q < -1.0f) {
                 q = -1.0f;
             }
-            ((tU16*)pBuffer)[2] = (tU16)((q + 1.0f) * 0.5f * 65534.f - 0.5f);
+            ((tU16*)pBuffer)[2] = (tU16)((q + 1.0f) * 0.5f * 65534.f + 0.5f);
         }
         {
             float q = quat.y;
@@ -10745,7 +10908,7 @@ int C2_HOOK_FASTCALL GetObjectNetworkStuff(tPhysics_object* pObject, tU8* pBuffe
             if (q < -1.0f) {
                 q = -1.0f;
             }
-            ((tU16*)pBuffer)[3] = (tU16)((q + 1.0f) * 0.5f * 65534.f - 0.5f);
+            ((tU16*)pBuffer)[3] = (tU16)((q + 1.0f) * 0.5f * 65534.f + 0.5f);
         }
         ((tU16*)pBuffer)[4] = QuantizeFloatToInt(quat.z, -1.0f, 1.0f);
         ((tU16*)pBuffer)[5] = QuantizeFloatToInt(quat.w, -1.0f, 1.0f);
@@ -10763,27 +10926,27 @@ int C2_HOOK_FASTCALL GetObjectNetworkStuff(tPhysics_object* pObject, tU8* pBuffe
             tU16* out = (tU16*)&pBuffer[2];
             for (k = 0; k < 3; k++) {
                 float c = v->v[0];
-                if (c > 39.2699f) {
-                    c = 39.2699f;
+                if (c > 39.2699089f) {
+                    c = 39.2699089f;
                 }
-                if (c < -39.2699f) {
-                    c = -39.2699f;
+                if (c < -39.2699089f) {
+                    c = -39.2699089f;
                 }
-                *out++ = (tU16)((c + 39.2699f) * 0.0127324f * 65534.f - 0.5f);
+                *out++ = (tU16)((c + 39.2699089f) * 0.0127323959f * 65534.f + 0.5f);
                 v = (br_vector3*)((tU8*)v + 4);
             }
         }
         pObject = (tPhysics_object*)((tU8*)pObject + 0x8c);
         BrMatrix34ToQuat(&quat, (br_matrix34*)pObject);
         {
-            float q = quat.z;
+            float q = quat.x;
             if (q > 1.0f) {
                 q = 1.0f;
             }
             if (q < -1.0f) {
                 q = -1.0f;
             }
-            ((tU16*)pBuffer)[4] = (tU16)((q + 1.0f) * 0.5f * 65534.f - 0.5f);
+            ((tU16*)pBuffer)[4] = (tU16)((q + 1.0f) * 0.5f * 65534.f + 0.5f);
         }
         {
             float q = quat.y;
@@ -10793,7 +10956,7 @@ int C2_HOOK_FASTCALL GetObjectNetworkStuff(tPhysics_object* pObject, tU8* pBuffe
             if (q < -1.0f) {
                 q = -1.0f;
             }
-            ((tU16*)pBuffer)[5] = (tU16)((q + 1.0f) * 0.5f * 65534.f - 0.5f);
+            ((tU16*)pBuffer)[5] = (tU16)((q + 1.0f) * 0.5f * 65534.f + 0.5f);
         }
         ((tU16*)pBuffer)[6] = QuantizeFloatToInt(quat.z, -1.0f, 1.0f);
         ((tU16*)pBuffer)[7] = QuantizeFloatToInt(quat.w, -1.0f, 1.0f);
@@ -10814,13 +10977,13 @@ check_big:
             tU16* out = (tU16*)&pBuffer[2];
             for (k = 0; k < 3; k++) {
                 float c = v->v[0];
-                if (c > 39.2699f) {
-                    c = 39.2699f;
+                if (c > 39.2699089f) {
+                    c = 39.2699089f;
                 }
-                if (c < -39.2699f) {
-                    c = -39.2699f;
+                if (c < -39.2699089f) {
+                    c = -39.2699089f;
                 }
-                *out++ = (tU16)((c + 39.2699f) * 0.0127324f * 65534.f - 0.5f);
+                *out++ = (tU16)((c + 39.2699089f) * 0.0127323959f * 65534.f + 0.5f);
                 v = (br_vector3*)((tU8*)v + 4);
             }
         }
@@ -10833,14 +10996,14 @@ check_big:
         }
         BrMatrix34ToQuat(&quat, (br_matrix34*)pObject);
         {
-            float q = quat.z;
+            float q = quat.x;
             if (q > 1.0f) {
                 q = 1.0f;
             }
             if (q < -1.0f) {
                 q = -1.0f;
             }
-            ((tU16*)pBuffer)[10] = (tU16)((q + 1.0f) * 0.5f * 65534.f - 0.5f);
+            ((tU16*)pBuffer)[10] = (tU16)((q + 1.0f) * 0.5f * 65534.f + 0.5f);
         }
         {
             float q = quat.y;
@@ -10850,7 +11013,7 @@ check_big:
             if (q < -1.0f) {
                 q = -1.0f;
             }
-            ((tU16*)pBuffer)[11] = (tU16)((q + 1.0f) * 0.5f * 65534.f - 0.5f);
+            ((tU16*)pBuffer)[11] = (tU16)((q + 1.0f) * 0.5f * 65534.f + 0.5f);
         }
         ((tU16*)pBuffer)[12] = QuantizeFloatToInt(quat.z, -1.0f, 1.0f);
         ((tU16*)pBuffer)[13] = QuantizeFloatToInt(quat.w, -1.0f, 1.0f);
@@ -10906,6 +11069,13 @@ int C2_HOOK_FASTCALL SetObjectNetworkStuff(const tU8* pBuffer, tPhysics_object* 
         matrix = &pObject->transform_matrix;
         parent_matrix = parent != NULL ? &parent->transform_matrix : NULL;
     }
+
+#ifndef CARPOCALYPSE2_MATCHING
+    /* port: a record relative to the parent, received for an object without parent or joint, is skipped */
+    if ((pBuffer[0] & 0xF) != 0 && (parent == NULL || pObject->physics_joint1 == NULL)) {
+        return SetObjectNetworkStuff(pBuffer, NULL, pMode);
+    }
+#endif
 
     switch (pBuffer[0] & 0xF) {
     case 0:

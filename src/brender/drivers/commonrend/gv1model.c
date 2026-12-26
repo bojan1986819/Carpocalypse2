@@ -1,3 +1,6 @@
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 /*
  * Geometry format for version 1 models
  */
@@ -9,8 +12,8 @@
 #endif
 #if defined(__vita__) && defined(BREND_DRIVER_GL)
 #include "../../../carma2/platform/sdl3/vita_perf.h"
-#define VPB(x) do { if (C2VitaPerfDetail) C2VitaPerfBegin(x); else C2VitaPhasePush(x); } while (0)
-#define VPE(x) do { if (C2VitaPerfDetail) C2VitaPerfEnd(x); else C2VitaPhasePop(); } while (0)
+#define VPB(x) do { if (!C2VitaMJGLWorker) { if (C2VitaPerfDetail) C2VitaPerfBegin(x); else C2VitaPhasePush(x); } } while (0)
+#define VPE(x) do { if (!C2VitaMJGLWorker) { if (C2VitaPerfDetail) C2VitaPerfEnd(x); else C2VitaPhasePop(); } } while (0)
 #else
 #define VPB(x) ((void)0)
 #define VPE(x) ((void)0)
@@ -59,6 +62,7 @@ static void BREND_CMETHOD_DECL(BREND_CLASS(br_geometry_v1_model_), free)(br_obje
     br_geometry_v1_model* self = (br_geometry_v1_model*)_self;
 
 #if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaMJBarrierSite(C2MJ_FREE); /* MJ: stored factory/cache lifetime */
     GLVitaGeometryCacheClearOwner(self);
 #endif
     ObjectContainerRemove(self->renderer_facility, (br_object*)self);
@@ -108,6 +112,9 @@ static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_geometry_v1_model_), storedAva
     return BRE_FAIL;
 }
 
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+struct v11model_f;
+#endif
 static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_geometry_v1_model_),
     storedNew)(struct br_geometry_v1_model* self, struct br_renderer* renderer,
     struct br_geometry_stored** psg, struct v11model_f* model, br_token type,
@@ -121,7 +128,27 @@ static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_geometry_v1_model_),
     return BRE_OK;
 }
 
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+static inline __attribute__((always_inline)) br_error ModelJobsPreparedInline(struct br_geometry_v1_model*, struct br_renderer*,
+    struct v11model_f*, struct br_renderer_state_stored*, br_token);
 br_error BREND_CMETHOD_DECL(BREND_CLASS(br_geometry_v1_model_), render)(struct br_geometry_v1_model* self,
+    struct br_renderer* renderer, struct v11model_f* model,
+    struct br_renderer_state_stored* default_state, br_token type) {
+    br_error result;
+    if (C2VitaMJCanSubmit() && (C2VitaModelJobsEnabled == 1 || C2VitaModelJobsEnabled == 3 || C2VitaModelJobsEnabled == 4)
+        && C2VitaMJEmitPrepared(self, renderer, (struct v11model*)model, default_state, type))
+        return BRE_OK;
+    C2VitaMJEnter(C2MJ_PREPARED);
+    if (C2VitaModelJobsEnabled == 4 && C2VitaMJSmokeActive)
+        result = C2VitaMJSmokeInline(self, renderer, (struct v11model*)model, default_state, type);
+    else result = ModelJobsPreparedInline(self, renderer, model, default_state, type);
+    C2VitaMJLeave();
+    return result;
+}
+static inline __attribute__((always_inline)) br_error ModelJobsPreparedInline(struct br_geometry_v1_model* self,
+#else
+br_error BREND_CMETHOD_DECL(BREND_CLASS(br_geometry_v1_model_), render)(struct br_geometry_v1_model* self,
+#endif
     struct br_renderer* renderer, struct v11model_f* model,
     struct br_renderer_state_stored* default_state, br_token type) {
     /*
@@ -136,6 +163,9 @@ br_error BREND_CMETHOD_DECL(BREND_CLASS(br_geometry_v1_model_), render)(struct b
     int cached;
 #endif
 
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaMJAssertOwner();
+#endif
     if (model == NULL) return BRE_OK;
 #if defined(BREND_DRIVER_GL)
     if (type != BRT_TRIANGLE && type != BRT_LINE) return BRE_OK;
@@ -144,12 +174,11 @@ br_error BREND_CMETHOD_DECL(BREND_CLASS(br_geometry_v1_model_), render)(struct b
 #endif
 
 #if defined(__vita__) && defined(BREND_DRIVER_GL)
-    C2VitaPerfCount(C2VPC_MODELS);
     VPB(C2VP_G_LOOKUP);
     sg=GLVitaGeometryCacheGet(self,renderer,(struct v11model*)model,type);
     VPE(C2VP_G_LOOKUP);
     cached=sg!=NULL;
-    if (!cached) C2VitaPerfCount(C2VPC_CACHE_MISSES);
+    if (!cached) C2VitaPerfGLCount(C2VPC_CACHE_MISSES);
     if (!cached)
 #endif
     if ((sg = BREND_FN(GeometryStored, Allocate)(self, "IMMEDIATE", renderer, (struct v11model*)model)) == NULL)
@@ -163,6 +192,10 @@ br_error BREND_CMETHOD_DECL(BREND_CLASS(br_geometry_v1_model_), render)(struct b
 #endif
 #endif
     VPB(C2VP_G_RENDER);
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    if (C2VitaMJGLWorker) r = C2VitaMJRenderStored(sg, renderer, default_state);
+    else
+#endif
     r = ((stored_render_fn*)sg->dispatch->_render)(sg, renderer, default_state);
     VPE(C2VP_G_RENDER);
 #if defined(__vita__) && defined(BREND_DRIVER_GL)
@@ -171,6 +204,15 @@ br_error BREND_CMETHOD_DECL(BREND_CLASS(br_geometry_v1_model_), render)(struct b
     sg->dispatch->_free((br_object*)sg);
     return r;
 }
+
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+/* Worker entry: the same immediate path, including lookup/refill, temporary
+ * allocation/free and transparent capture. Never re-enter the producer wrapper. */
+br_error C2VitaMJExecutePrepared(struct br_geometry_v1_model* self, struct br_renderer* renderer,
+    struct v11model* model, struct br_renderer_state_stored* def, br_token type) {
+    return ModelJobsPreparedInline(self, renderer, (struct v11model_f*)model, def, type);
+}
+#endif
 
 /*
  * Default dispatch table for renderer type

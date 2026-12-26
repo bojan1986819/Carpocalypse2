@@ -1,9 +1,11 @@
 /* VitaGL owns GXM. SDL is used for window events, input, audio and files only;
  * no SDL renderer or software screen presentation is created in this build. */
 #include "vita_video.h"
+#include "vita_hudjob.h"
 #include "vita_gl.h"
 #include "vita_perf.h"
 #include "vita_glqueue.h"
+#include "vita_modeljobs.h"
 #include <stdint.h>
 #include <vitaGL.h>
 #include <brender/brender.h>
@@ -13,6 +15,7 @@
 #include <stdlib.h>
 #include <psp2/display.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #include <psp2/io/fcntl.h>
 
 extern void C2VitaLog(const char* format, ...);
@@ -42,7 +45,9 @@ void C2VitaVideoLoadingProgress(void) {
     if (!initialized || !loading) return;
     if (last_progress && now - last_progress < 100) return;
     last_progress = now;
+    C2VitaMJBarrier();
     C2VitaGLQueueSync(); /* direct vitaGL use below */
+    { extern void C2VitaDriverStateInvalidate(void); C2VitaDriverStateInvalidate(); }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     C2VitaGLResetBindings();
     glUseProgram(0);
@@ -70,7 +75,21 @@ void C2VitaVideoPreparingMenu(void) {
     C2VitaVideoLoadingProgress();
 }
 
+/* Runs on the display queue's thread each time a finished image is handed to the screen: counts the
+ * images and the screen refreshes that passed without a new one. */
+unsigned C2VitaDisplayImages, C2VitaDisplayMissed;
+static void display_tick(void* framebuffer) {
+    static unsigned last;
+    unsigned now = (unsigned)sceDisplayGetVcount();
+    unsigned passed = (now - last) & 0xffff; /* the counter is 16 bits */
+    (void)framebuffer;
+    if (C2VitaDisplayImages++ != 0 && passed > 1) C2VitaDisplayMissed += passed - 1;
+    last = now;
+}
 int C2VitaVideoInit(SDL_Window* window) {
+#if defined(__vita__)
+    C2VitaMJBarrier(); /* MJ: owner/lifetime barrier */
+#endif
     static const char* compiler_paths[] = {
         "ur0:/data/libshacccg.suprx", "ur0:/data/external/libshacccg.suprx"
     };
@@ -79,6 +98,7 @@ int C2VitaVideoInit(SDL_Window* window) {
     int i, x, y, found = 0;
     GLboolean resolution_clamped;
     (void)window;
+    { extern void C2VitaDriverStateInvalidate(void); C2VitaDriverStateInvalidate(); }
     for (i = 0; i < 2; ++i) {
         SDL_PathInfo info = {0};
         if (SDL_GetPathInfo(compiler_paths[i], &info) && info.type == SDL_PATHTYPE_FILE) {
@@ -106,6 +126,16 @@ int C2VitaVideoInit(SDL_Window* window) {
         extern void C2VitaBootMark(const char* pStage);
         C2VitaBootMark("vglInitExtended starting");
     }
+    /* its thread that frees old buffers after a swap: on the third core, not in the way of the
+     * drawing that starts then. Not below other threads: the drawing waits for it at the next swap, and both take
+     * the lock of the same heap. */
+    vglSetupGarbageCollector(sceKernelGetThreadCurrentPriority() - 9, 0x40000);
+    {
+        /* C2_TEST_BUFFERS=2..5: number of display buffers (3 unless given) */
+        const char* buffers = getenv("C2_TEST_BUFFERS");
+        if (buffers != NULL && buffers[0] >= '2' && buffers[0] <= '5') vglSetDisplayBufferCount(buffers[0] - '0');
+    }
+    vglSetDisplayCallback(display_tick);
     resolution_clamped = vglInitExtended(64*1024,960,544,32*1024*1024,SCE_GXM_MULTISAMPLE_NONE);
     C2VitaLog("VitaGL initialization returned: resolution_clamped=%u\n", (unsigned)resolution_clamped);
     {
@@ -139,10 +169,11 @@ int C2VitaVideoInit(SDL_Window* window) {
 }
 
 /* Frame rate setting (Options > Graphics > FRAME RATE), saved in ux0:/data/c2port/FRAMERATE.CFG:
- * 0 = 30 fps cap (default): submit a frame no sooner than two display refreshes after the previous
+ * 0 = 30 fps cap: submit a frame no sooner than two display refreshes after the previous
  *     one, so fast frames are paced evenly instead of alternating 60/30. Slower frames are not delayed.
- * 1 = 60 fps: no cap, swaps still wait for vertical sync.
- * 2 = unlimited: no cap and no vsync (fastest, may tear). */
+ * 1 = 60 fps (default): no cap, swaps still wait for vertical sync.
+ * 2 = "unlimited" of v1.0 and v1.1, now the same as 60: without vsync the console froze above 60 fps.
+ * Only C2_TEST_FRAMEMODE=2 still switches vsync off. */
 #define C2_FRAMERATE_CFG "ux0:/data/c2port/FRAMERATE.CFG"
 static int frame_mode = -1;
 static void apply_frame_mode(void) {
@@ -154,6 +185,7 @@ int C2VitaGetFrameMode(void) {
         FILE* f = fopen(C2_FRAMERATE_CFG, "rb");
         int c = f != NULL ? fgetc(f) : EOF;
         if (f) fclose(f);
+        if (c == '2') c = '1';
         /* remote benchmarks: C2_TEST_FRAMEMODE=0/1/2 for this run only, the saved setting is kept */
         if (getenv("C2_TEST_FRAMEMODE") != NULL && getenv("C2_TEST_FRAMEMODE")[0] >= '0' && getenv("C2_TEST_FRAMEMODE")[0] <= '2') {
             c = getenv("C2_TEST_FRAMEMODE")[0];
@@ -164,10 +196,7 @@ int C2VitaGetFrameMode(void) {
 #ifdef C2_VITA_UNCAPPED
             frame_mode = 2;
 #else
-            /* legacy switch file from the test builds */
-            f = fopen("ux0:/data/c2port/FPS60.SET", "rb");
-            frame_mode = f != NULL ? 1 : 0;
-            if (f) fclose(f);
+            frame_mode = 1;
 #endif
         }
         apply_frame_mode();
@@ -176,7 +205,8 @@ int C2VitaGetFrameMode(void) {
 }
 void C2VitaSetFrameMode(int mode) {
     FILE* f;
-    if (mode < 0 || mode > 2 || mode == C2VitaGetFrameMode()) return;
+    if (mode < 0 || mode > 1 || mode == C2VitaGetFrameMode()) return;
+    if (C2VitaModelJobsEnabled == 3 || C2VitaModelJobsEnabled == 4) C2VitaMJBarrierSite(C2MJ_TRANSITION);
     frame_mode = mode;
     f = fopen(C2_FRAMERATE_CFG, "wb");
     if (f != NULL) {
@@ -231,13 +261,20 @@ static void test_shot(void) {
         if (taken >= count || wait <= 0 || --wait != 0) return;
     } else if (taken >= count || SDL_GetTicks() < at_ms || C2VitaGLWindowFrames != 59) return;
     if (pixels == NULL && (pixels = malloc(960 * 544 * 4)) == NULL) return;
+    if (C2VitaModelJobsEnabled == 4) {
+        C2VitaMJBarrierSite(C2MJ_SHOTS);
+        C2VitaMJAssertOwner();
+    }
+    { extern void C2VitaTraceLine(const char* what, int value); C2VitaTraceLine("shot-readback", taken); }
     glReadPixels(0, 0, 960, 544, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    { extern void C2VitaTraceLine(const char* what, int value); C2VitaTraceLine("shot-read", taken); }
     snprintf(name, sizeof(name), "ux0:/data/c2port/SHOT_%d_AB%d.RGBA", taken, C2VitaAB);
     fd = sceIoOpen(name, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     if (fd >= 0) {
         sceIoWrite(fd, pixels, 960 * 544 * 4);
         sceIoClose(fd);
     }
+    { extern void C2VitaTraceLine(const char* what, int value); C2VitaTraceLine("shot-written", taken); }
     C2VitaLog("TEST SHOT %s\n", name);
     ++taken;
 }
@@ -264,11 +301,40 @@ static void swap_frame(void* pHas_world) {
     }
 }
 
+void C2VitaVideoPipelinePrepare(void) {
+    extern void C2VitaTestQuitCheck(void);
+    static Uint64 last_tick;
+    if (frame_mode < 0) {
+        C2VitaMJBarrierSite(C2MJ_TRANSITION);
+        C2VitaGetFrameMode(); /* initialise pacing on main before the first queued swap */
+    }
+    if (SDL_GetTicks() - last_tick >= 1000) {
+        last_tick = SDL_GetTicks();
+        sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+    }
+    loading = 0;
+    C2VitaTestQuitCheck();
+}
+void C2VitaVideoPipelineSwap(int world) {
+    extern int gGLModelUboValid;
+    C2VitaMJAssertOwner();
+    swap_frame((void*)(intptr_t)world); /* pacing, GC and FPS measure real swaps */
+    gGLModelUboValid = 0;
+    C2VitaGLQueueDirectFrame();
+}
+
 void C2VitaVideoSwap(int ready) {
     static int queue_tried;
     static unsigned queued_frames;
     static Uint64 last_power_tick;
     if (!initialized) return;
+    if (C2VitaMJIsWorker()) { /* vita_hudjob.c; the rest was done by the main thread */
+        C2VitaVideoPipelineSwap(gGLFrameHasWorld);
+        return;
+    }
+    C2VitaMJDeferredTake(C2MJ_PRESENT);
+    C2VitaHUDTailJoined();
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     /* The system suspends an application after the auto-standby time without button input (an
      * attract-mode race, a replay, a long load); the game keeps it awake, the screen may still dim. */
     if (SDL_GetTicks() - last_power_tick >= 1000) {
@@ -277,6 +343,7 @@ void C2VitaVideoSwap(int ready) {
     }
     if (!ready) {
         last_progress = 0;
+        C2VitaMJBarrierSite(C2MJ_TRANSITION);
         C2VitaGLQueueSync();
         C2VitaVideoLoadingProgress();
         return;
@@ -320,6 +387,7 @@ void C2VitaVideoSwap(int ready) {
 }
 
 void C2VitaVideoShutdown(void) {
+    C2VitaMJShutdown();
     C2VitaGLQueueStop();
     C2VitaPerfShutdown();
     if (!initialized) return;

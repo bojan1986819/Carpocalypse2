@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 #include "custsupt.h"
 
 #include "dbsetup.h"
@@ -23,6 +26,15 @@ const float gScreenZOffsetPresetChoices[7] = {
 
 // FUNCTION: CARMA2_HW 0x00540560
 void C2_HOOK_CDECL BrSetScreenZOffset(br_uint_32 pOffset) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    /* Unchanged depth bias needs no ownership transfer. */
+    br_scalar next_offset = pOffset < BR_ASIZE(gScreenZOffsetPresetChoices)
+        ? gScreenZOffsetPresetChoices[pOffset] : 0.f;
+    if (gScreenZOffset == next_offset) return;
+    /* Mode 4 jobs capture this scalar; main never mutates the worker copy. */
+    if (C2VitaModelJobsEnabled == 4) C2VitaMJDepthOffsetChange();
+    else C2VitaMJBarrierSite(C2MJ_OTHER);
+#endif
 
     C2_HOOK_BUG_ON(BR_ASIZE(gScreenZOffsetPresetChoices) != 7);
 

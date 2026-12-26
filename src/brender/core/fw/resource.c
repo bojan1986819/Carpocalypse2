@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 #include "resource.h"
 
 
@@ -58,6 +61,13 @@ void* C2_HOOK_CDECL BrResAllocate(void* vparent, br_size_t size, br_uint_8 res_c
     br_int_32 calign;
     br_int_32 pad;
     br_int_32 actual_pad;
+
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    extern void* C2VitaMJFor;
+    C2VitaMJFor = __builtin_return_address(0);
+    C2VitaMJBarrierSite(C2MJ_OTHER); /* resource lists and allocator caller attribution */
+    C2VitaMJAssertOwner();
+#endif
 
     size = (size + sizeof(resource_header) + RES_ALIGN - 1) & ~(RES_ALIGN - 1);
 
@@ -136,12 +146,18 @@ void C2_HOOK_STDCALL BrResInternalFree(resource_header* res, br_boolean callback
 
 // FUNCTION: CARMA2_HW 0x005277c0
 void C2_HOOK_CDECL BrResFree(void* vres) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_FREE); /* MJ: owner/lifetime barrier */
+#endif
 
     BrResInternalFree(UserToRes(vres), 1);
 }
 
 // FUNCTION: CARMA2_HW 0x005278b0
 void C2_HOOK_CDECL BrResFreeNoCallback(void* vres) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_FREE); /* MJ: owner/lifetime barrier */
+#endif
 
     BrResInternalFree(UserToRes(vres), 0);
 }
@@ -150,6 +166,11 @@ void C2_HOOK_CDECL BrResFreeNoCallback(void* vres) {
 void* C2_HOOK_CDECL BrResAdd(void* vparent, void* vres) {
     resource_header* res;
     resource_header* parent;
+
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_OTHER); /* resource lists and allocator caller attribution */
+    C2VitaMJAssertOwner();
+#endif
 
     res = UserToRes(vres);
     parent = UserToRes(vparent);
@@ -164,6 +185,11 @@ void* C2_HOOK_CDECL BrResAdd(void* vparent, void* vres) {
 // FUNCTION: CARMA2_HW 0x00527940
 void* C2_HOOK_CDECL BrResRemove(void* vres) {
     resource_header* res;
+
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_OTHER); /* resource lists and allocator caller attribution */
+    C2VitaMJAssertOwner();
+#endif
 
     res = UserToRes(vres);
     BrSimpleRemove(&res->node);

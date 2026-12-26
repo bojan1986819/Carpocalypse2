@@ -1,9 +1,15 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 #include "prepmap.h"
 
 #include "dbsetup.h"
 
 // FUNCTION: CARMA2_HW 0x00523160
 void C2_HOOK_CDECL BrMapUpdate(br_pixelmap* map, br_uint_16 flags) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (v1db.renderer != NULL) C2VitaMJBarrierSite(C2MJ_MAP_UPDATE);
+#endif
 
     BrBufferUpdate(map, BRT_COLOUR_MAP_O, flags);
 }

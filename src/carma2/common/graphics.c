@@ -1,3 +1,7 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "sdl3/vita_modeljobs.h"
+#include "sdl3/vita_hud.h"
+#endif
 #include "graphics.h"
 #ifdef CARPOCALYPSE2_PLATFORM_SDL3
 extern float PDWidescreenFactor(void);
@@ -6,6 +10,7 @@ extern void PDDisplayFlush(br_pixelmap* pm);
 #endif
 
 #include "car.h"
+#include "crush.h"
 #include "controls.h"
 #include "depth.h"
 #include "displays.h"
@@ -55,7 +60,12 @@ extern void PDDisplayFlush(br_pixelmap* pm);
 #include "c2_math.h"
 
 #define SHADOW_D_IGNORE_FLAG 10000.f
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+extern int C2VitaLoad; /* vita_perf.c */
+#define SHADOW_MAX_RENDER_DISTANCE ((C2VitaLoad & 2) ? 9.0f : 36.0f)
+#else
 #define SHADOW_MAX_RENDER_DISTANCE 36.0f
+#endif
 // GLOBAL: CARMA2_HW 0x006a22b8
 extern br_pixelmap* gEvalu;
 // GLOBAL: CARMA2_HW 0x0074a620
@@ -399,6 +409,11 @@ void C2_HOOK_FASTCALL FUN_0047c670(br_pixelmap* pDest, br_pixelmap* pSrc, int pW
 // FUNCTION: CARMA2_HW 0x004e4b40
 void C2_HOOK_FASTCALL AdjustRenderScreenSize(void) {
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_TRANSITION);
+    C2VitaHUDAheadWait();
+    C2VitaHUDAheadMapWait();
+#endif
     ReinitialiseRenderStuff();
     if (gMap_view == 2) {
         gRender_screen->base_x = gMap_render_x_i;
@@ -526,6 +541,48 @@ void C2_HOOK_FASTCALL CalculateWobblitude(tU32 pThe_time) {
     PipeSingleScreenWobble(gScreen_wobble_x, gScreen_wobble_y);
 }
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+extern void C2TrackBatchCheckAhead(void);
+#include "sdl3/vita_hud.h"
+#include "sdl3/vita_hudjob.h"
+extern int C2TintedPolysVisible(void);
+/* Port (C2_TEST_MODELJOBS=4 with C2_TEST_DEFERHUD=1): a race frame's HUD and present are owed until
+ * the next RenderAFrame (or the next present from anywhere else). The main loop's game logic for
+ * the next frame then runs while the second core is still drawing the world, instead of the main
+ * thread waiting for it. The HUD is drawn from the game state one logic step later than the world
+ * under it. */
+int gC2_deferred_hud;          /* the HUD and present of the last world pass are still owed */
+int gC2_defer_allowed;         /* set by the main loop around its RenderAFrame */
+static int gC2_deferred_only;  /* RenderAFrame is to do the owed half only */
+static int C2HUDPrepareOn(void) { /* C2_TEST_OFF bit 8192: off */
+    static int on = -1;
+    if (on < 0) {
+        const char* off = getenv("C2_TEST_OFF");
+        on = off == NULL || !(atoi(off) & 8192);
+    }
+    return on;
+}
+static char* gC2_deferred_pixels;
+/* Main loop, after everything has moved: the second core is still drawing the last frame, and the main thread is
+ * about to wait for it. The parts of that frame's HUD that need no GL go to the third core. */
+void C2VitaPrepareDeferredHUD(void) {
+    if (C2VitaModelJobsEnabled == 4 && gC2_deferred_hud && C2HUDPrepareOn() && gMap_view != 2) {
+        C2VitaHUDAheadStart(GetTotalTime());
+    }
+}
+void C2VitaFinishDeferredFrame(void) {
+    if (gC2_deferred_hud && !gC2_deferred_only) {
+        gC2_deferred_only = 1;
+        RenderAFrame(1);
+        gC2_deferred_only = 0;
+    }
+}
+#endif
+
+#ifndef CARPOCALYPSE2_MATCHING
+static void C2ShadowsPrepare(void);
+#endif
+
 // FUNCTION: CARMA2_HW 0x004e4e40
 void C2_HOOK_FASTCALL RenderAFrame(int pDepth_mask_on) {
     int i;
@@ -537,6 +594,38 @@ void C2_HOOK_FASTCALL RenderAFrame(int pDepth_mask_on) {
     br_matrix34 old_mirror_cam_matrix;
     tU32 the_time;
 
+#ifndef CARPOCALYPSE2_MATCHING
+    C2ShadowsPrepare();
+#endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (C2VitaModelJobsEnabled == 3) {
+        extern void C2VitaGlyphFrameEnd(void);
+        C2VitaMJFrameStart();
+        C2VitaGlyphFrameEnd();
+    }
+    int c2_prepared = 0;
+    if (C2VitaModelJobsEnabled == 4 && gC2_deferred_hud) {
+        c2_prepared = C2VitaHUDAheadPending();
+        if (!gC2_deferred_only) {
+            C2TrackBatchCheckAhead();
+        }
+    } else if (C2VitaHUDTailPending()) {
+        C2TrackBatchCheckAhead();
+    }
+    if (C2VitaModelJobsEnabled == 4) {
+        C2VitaMJFrameStart();
+        C2VitaHUDTailJoined();
+    }
+    int c2_owed_first = 0;
+    if (gC2_deferred_hud) {
+        gC2_deferred_hud = 0;
+        c2_owed_first = 1;
+        the_time = GetTotalTime();
+        old_pixels = gC2_deferred_pixels;
+        goto c2_hud_half;
+    }
+c2_world_half:
+#endif
     gRender_screen->pixels = gBack_screen->pixels;
     the_time = GetTotalTime();
     old_pixels = gRender_screen->pixels;
@@ -594,6 +683,13 @@ void C2_HOOK_FASTCALL RenderAFrame(int pDepth_mask_on) {
         }
         PipeSingleScreenWobble(gScreen_wobble_x, gScreen_wobble_y);
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (gC2_defer_allowed && C2VitaHUDJobOn() && C2HUDPrepareOn() && gMap_view != 2 && !gAction_replay_mode) {
+        /* this frame's HUD comes right after its world: the third core makes the images meanwhile */
+        C2VitaHUDAheadStart(the_time);
+        c2_prepared = 1;
+    }
+#endif
     if (cockpit_on) {
         if (-gScreen_wobble_x > gX_offset) {
             x_shift = -gX_offset;
@@ -664,11 +760,43 @@ void C2_HOOK_FASTCALL RenderAFrame(int pDepth_mask_on) {
         DoACompleteRenderPass(1, &gRearview_camera_to_world, gRearview_camera, gRearview_screen, gRearview_depth_buffer);
         gRearview_camera->t.t.mat = old_mirror_cam_matrix;
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (gC2_defer_allowed && C2VitaHUDJobOn() && !gAction_replay_mode && gNet_mode == eNet_mode_none
+            && gMap_view != 2 && !cockpit_on && !gMirror_on__graphics
+            && gProgram_state.prog_status == eProg_game_ongoing && !C2TintedPolysVisible()
+            && gProgram_state.current_car.dim_count[0] == 0
+            && (!gPalette_fade_time || GetRaceTime() > gPalette_fade_time + 500u)
+            && C2VitaHUDRecordBegin()) {
+        /* the HUD below is written into a list, and drawn and presented by the second core */
+    } else
+    if (C2VitaDeferHUD && gC2_defer_allowed && C2VitaModelJobsEnabled == 4 && !gAction_replay_mode
+            && gNet_mode == eNet_mode_none && gMap_view != 2 && !cockpit_on && !gMirror_on__graphics
+            && gProgram_state.prog_status == eProg_game_ongoing) {
+        gC2_deferred_hud = 1;
+        gC2_deferred_pixels = old_pixels;
+        C2VitaSect(0);
+        return;
+    }
+c2_hud_half:
+#endif
 #ifdef __vita__
     C2VitaPerfBegin(C2VP_HUD);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    /* Tint/dim GL must retain its position before all HUD uploads/draws.
+     * Only the separate damage image's CPU paint can safely cross it. */
+    if (C2VitaModelJobsEnabled == 4 && gMap_view != 2 && !c2_prepared) {
+        C2VitaPerfBegin(C2VP_DAMAGE);
+        C2VitaPrepareDamageHUD(the_time);
+        C2VitaPerfEnd(C2VP_DAMAGE);
+    }
+#endif
 #ifdef __vita__
     C2VitaPerfBegin(C2VP_TINT);
+#endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(11);
+    if (!C2VitaHUDRecording)
 #endif
     RenderTintedPolys();
 #ifdef __vita__
@@ -683,7 +811,14 @@ void C2_HOOK_FASTCALL RenderAFrame(int pDepth_mask_on) {
         C2VitaPhasePop();
         C2VitaPerfBegin(C2VP_DAMAGE);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(12);
+    C2VitaHUDAheadWait();
+#endif
         DoDamageScreen(the_time);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(13);
+#endif
 #ifdef __vita__
         C2VitaPerfEnd(C2VP_DAMAGE);
         C2VitaPhasePush(C2VP_H_HEADUPS);
@@ -695,7 +830,14 @@ void C2_HOOK_FASTCALL RenderAFrame(int pDepth_mask_on) {
         C2VitaPhasePop();
         C2VitaPhasePush(C2VP_H_INSTRUMENTS);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(14);
+    if (!C2VitaHUDInstrumentsDone())
+#endif
         DoInstruments(the_time);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(15);
+#endif
 #ifdef __vita__
         C2VitaPhasePop();
         C2VitaPhasePush(C2VP_H_POWERUPS);
@@ -710,6 +852,9 @@ void C2_HOOK_FASTCALL RenderAFrame(int pDepth_mask_on) {
     if (gMap_view != 2 && (!gAction_replay_mode || gAR_fudge_headups)) {
 #ifdef __vita__
         C2VitaPhasePush(C2VP_H_TEST);
+#endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(16);
 #endif
         DoTestHeadup();
 #ifdef __vita__
@@ -726,7 +871,14 @@ void C2_HOOK_FASTCALL RenderAFrame(int pDepth_mask_on) {
 #ifdef __vita__
     C2VitaPhasePush(C2VP_H_MAP);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(17);
+#endif
     MapStuffAfterRender();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaHUDAheadMapWait();
+    C2VitaSect(16);
+#endif
 #ifdef __vita__
     C2VitaPhasePop();
 #endif
@@ -742,7 +894,13 @@ void C2_HOOK_FASTCALL RenderAFrame(int pDepth_mask_on) {
 #ifdef __vita__
     C2VitaPerfBegin(C2VP_HUD_SCENE);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(18);
+#endif
     StopRenderingHeadups();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(19);
+#endif
 #ifdef __vita__
     C2VitaPerfEnd(C2VP_HUD_SCENE);
 #endif
@@ -759,17 +917,39 @@ void C2_HOOK_FASTCALL RenderAFrame(int pDepth_mask_on) {
 #endif
     gRender_screen->pixels = old_pixels;
 #ifdef __vita__
+#if !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaHUDSubmitDraw();
+#endif
     C2VitaPerfEnd(C2VP_HUD);
     C2VitaPerfBegin(C2VP_PRESENT);
+#endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(20);
+#endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (C2VitaHUDSubmitPresent(gScreen, gBack_screen)) {
+        PDServiceSystem(0);
+    } else
 #endif
     if (!gPalette_fade_time || GetRaceTime() > gPalette_fade_time + 500u) {
         PDScreenBufferSwap(0);
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(0);
+#endif
     if (gAction_replay_mode) {
         DoActionReplayPostSwap();
     }
 #ifdef __vita__
     C2VitaPerfEnd(C2VP_PRESENT);
+#endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (c2_owed_first) {
+        c2_owed_first = 0;
+        if (!gC2_deferred_only) {
+            goto c2_world_half;
+        }
+    }
 #endif
 }
 
@@ -861,6 +1041,72 @@ void C2_HOOK_FASTCALL TryThisEdge(tCar_spec* pCar, br_vector3* pLight, int pInde
     }
 }
 
+#ifndef CARPOCALYPSE2_MATCHING
+/* The ground's materials are lit for the shadows, and set back after the last one: the original does both for every
+ * car, with an update of the material each time. */
+static br_material* c2_shadow_lit[256];
+static int c2_shadow_lit_count = -1; /* -1: outside RenderShadows */
+static void C2ShadowUnlight(br_material* material) {
+    if (material->flags & BR_MATF_LIGHT) {
+        material->flags &= ~(BR_MATF_LIGHT | BR_MATF_PRELIT | BR_MATF_SMOOTH);
+        BrMaterialUpdate(material, BR_MATU_RENDERING);
+    }
+}
+static int C2ShadowUnlightLater(br_material* material) {
+    int i;
+    if (c2_shadow_lit_count < 0) {
+        return 0;
+    }
+    for (i = c2_shadow_lit_count - 1; i >= 0; i--) {
+        if (c2_shadow_lit[i] == material) {
+            return 1;
+        }
+    }
+    if (c2_shadow_lit_count == (int)CARPOCALYPSE2_ASIZE(c2_shadow_lit)) {
+        return 0;
+    }
+    c2_shadow_lit[c2_shadow_lit_count++] = material;
+    return 1;
+}
+
+/* The faces below the cars that do not stand on their wheels (there is no list from the physics for them): searched
+ * before the frame waits for the second core. Used only when the car's box is still the same. */
+static struct {
+    br_bounds3 box;
+    int count;
+    tFace_ref faces[100];
+} c2_shadow_faces[8];
+static int c2_shadow_faces_count;
+unsigned C2ShadowFacesStat[2]; /* searched ahead, used */
+static int C2ShadowFindFaces(tBounds* pBounds, tFace_ref* pList, int pMax) {
+    int i;
+    for (i = 0; i < c2_shadow_faces_count; i++) {
+        if (memcmp(&c2_shadow_faces[i].box, &pBounds->original_bounds, sizeof(br_bounds3)) == 0) {
+            memcpy(pList, c2_shadow_faces[i].faces, c2_shadow_faces[i].count * sizeof(tFace_ref));
+            C2ShadowFacesStat[1]++;
+            return c2_shadow_faces[i].count;
+        }
+    }
+    return FindFacesInBox(pBounds, pList, pMax, NULL);
+}
+#endif
+
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+/* C2_TEST_SLOW: where the shadows' time goes (logged with the benchmark's sections) */
+unsigned long long C2VitaShadowNS[6];
+static unsigned long long shadow_t;
+static void ShadowMark(int part) {
+    extern unsigned long long C2VitaGLTicksNS(void);
+    extern int C2VitaSlowLog;
+    if (C2VitaSlowLog) {
+        unsigned long long now = C2VitaGLTicksNS();
+        if (part >= 0) C2VitaShadowNS[part] += now - shadow_t;
+        else C2VitaShadowNS[5]++;
+        shadow_t = now;
+    }
+}
+#endif
+
 // FUNCTION: CARMA2_HW 0x004e7650
 void C2_HOOK_FASTCALL ProcessShadow(tCar_spec* pCar, br_actor* pWorld, tTrack_spec* pTrack_spec, br_actor* pCamera, br_matrix34* pCamera_to_world_transform, br_scalar pDistance_factor) {
     int i;
@@ -894,11 +1140,22 @@ void C2_HOOK_FASTCALL ProcessShadow(tCar_spec* pCar, br_actor* pWorld, tTrack_sp
     br_face faces[16];
     tUser_crush_data* user_crush_data;
     br_model* car_crush_model;
+#ifndef CARPOCALYPSE2_MATCHING
+    /* The precalculated faces are the ones the car's physics collides with. The original marks the faces
+     * without a shadow by adding 10000 to their d and takes it off again, but not from those after the
+     * sixteenth shadowed one: the car then drove through these walls (and every d lost precision).
+     * Their values are put back at the end. */
+    static br_scalar saved_d[300];
+    int saved_count = 0;
+#endif
 
 #if defined(CARPOCALYPSE2_FIX_BUGS)
     ray_length = 0.f;
 #endif
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    ShadowMark(-1);
+#endif
     f_num = 0;
     user_crush_data = pCar->car_model_actor->user;
     car_crush_model = user_crush_data->models[0];
@@ -961,7 +1218,11 @@ void C2_HOOK_FASTCALL ProcessShadow(tCar_spec* pCar, br_actor* pWorld, tTrack_sp
         }
         kev_bounds.original_bounds.min.v[1] -= 4.4f;
         kev_bounds.mat = &gIdentity34;
+#ifndef CARPOCALYPSE2_MATCHING
+        face_count = C2ShadowFindFaces(&kev_bounds, the_list, CARPOCALYPSE2_ASIZE(the_list));
+#else
         face_count = FindFacesInBox(&kev_bounds, the_list, CARPOCALYPSE2_ASIZE(the_list), NULL);
+#endif
         face_ref = the_list;
         highest_underneath = 1000.f;
         ray_length = kev_bounds.original_bounds.max.v[1] - kev_bounds.original_bounds.min.v[1];
@@ -970,6 +1231,12 @@ void C2_HOOK_FASTCALL ProcessShadow(tCar_spec* pCar, br_actor* pWorld, tTrack_sp
         ray_pos.v[1] = kev_bounds.original_bounds.max.v[1];
     }
     if (face_count != 0) {
+#ifndef CARPOCALYPSE2_MATCHING
+        saved_count = face_count < (int)CARPOCALYPSE2_ASIZE(saved_d) ? face_count : (int)CARPOCALYPSE2_ASIZE(saved_d);
+        for (i = 0; i < saved_count; i++) {
+            saved_d[i] = face_ref[i].d;
+        }
+#endif
         first_poly_below = -1000.0;
         for (i = 0; i < face_count; i++) {
             list_ptr = &face_ref[i];
@@ -1036,6 +1303,27 @@ void C2_HOOK_FASTCALL ProcessShadow(tCar_spec* pCar, br_actor* pWorld, tTrack_sp
                 list_ptr->d -= SHADOW_D_IGNORE_FLAG;
             }
         }
+#ifndef CARPOCALYPSE2_MATCHING
+#ifdef __vita__
+        {
+            extern int C2VitaSlowLog;
+            if (C2VitaSlowLog && face_ref != the_list) { /* test: what the original would have left switched off */
+                static unsigned times;
+                int left = 0;
+                for (i = 0; i < saved_count; i++) {
+                    left += face_ref[i].d - saved_d[i] > SHADOW_D_IGNORE_FLAG / 2.f;
+                }
+                if (left != 0 && (++times <= 10 || times % 100 == 0)) {
+                    extern void C2VitaLog(const char* format, ...);
+                    C2VitaLog("SHADOW LEFTOVER %d of %d faces, car driver=%d (%u times)\n", left, face_count, pCar->driver, times);
+                }
+            }
+        }
+#endif
+        for (i = 0; i < saved_count; i++) {
+            face_ref[i].d = saved_d[i];
+        }
+#endif
         highest_underneath -= (bounds.max.v[1] - bounds.min.v[1]);
         if (highest_underneath > 2.2f) {
             highest_underneath = 2.2f;
@@ -1060,17 +1348,29 @@ void C2_HOOK_FASTCALL ProcessShadow(tCar_spec* pCar, br_actor* pWorld, tTrack_sp
                 (1.f - shadow_scaling_factor) * distance * clip_normal->v[2]);
         }
         if (f_num != 0) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            ShadowMark(0);
+#endif
             DisableLights();
             BrZbsSceneRenderBegin(gUniverse_actor, gCamera, gRender_screen, gDepth_buffer);
             EnableLights();
             BrSetScreenZOffset(2);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            ShadowMark(1);
+#endif
             gShadow_model->vertices = verts;
             gShadow_model->faces = faces;
             gShadow_model->nfaces = f_num;
             gShadow_model->nvertices = 3 * f_num;
             gShadow_actor->render_style = BR_RSTYLE_FACES;
             BrModelAdd(gShadow_model);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            ShadowMark(2);
+#endif
             BrZbsSceneRenderAdd(gShadow_actor);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            ShadowMark(3);
+#endif
             BrModelRemove(gShadow_model);
             if (pCar->shadow_intersection_flags != 0) {
                 oily_count = GetOilSpillCount();
@@ -1086,6 +1386,9 @@ void C2_HOOK_FASTCALL ProcessShadow(tCar_spec* pCar, br_actor* pWorld, tTrack_sp
             }
             BrSetScreenZOffset(0);
             BrZbsSceneRenderEnd();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            ShadowMark(4);
+#endif
 
             for (i = 0; i < f_num; i++) {
                 if (gFancy_shadow) {
@@ -1093,6 +1396,11 @@ void C2_HOOK_FASTCALL ProcessShadow(tCar_spec* pCar, br_actor* pWorld, tTrack_sp
                     if (gShadow_workaround) {
                         SmoothificateWorldMaterial(material);
                     } else {
+#ifndef CARPOCALYPSE2_MATCHING
+                        if (material != NULL && material->colour_map != NULL && C2ShadowUnlightLater(material)) {
+                            continue;
+                        }
+#endif
                         if (material != NULL && material->colour_map != NULL && (material->flags & BR_MATF_LIGHT)) {
                             material->flags &= ~(BR_MATF_LIGHT | BR_MATF_PRELIT | BR_MATF_SMOOTH);
                             BrMaterialUpdate(material, BR_MATU_RENDERING);
@@ -1197,6 +1505,75 @@ void C2_HOOK_FASTCALL MapStuffBeforeRender(void) {
     }
 }
 #pragma auto_inline(on)
+
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+/* Cars, pedestrians, powerups and smashed bits. */
+static void C2RenderNonTrack(void) {
+    extern unsigned C2VitaActorCounts[4], C2VitaNonTrackActors;
+    extern void C2FragmentBatchRender(void);
+    extern void C2FragmentBatchRestore(void);
+    unsigned before = C2VitaActorCounts[0];
+
+    C2VitaSect(5);
+    C2FragmentBatchRender(); /* smashed bits: one model per material instead of up to 200 */
+    BrZbsSceneRenderAdd(gNon_track_actor);
+    C2FragmentBatchRestore();
+    C2VitaNonTrackActors += C2VitaActorCounts[0] - before; /* test: actors walked under the non-track root */
+}
+
+/* A crushed body is updated when it is drawn (JitModelUpdate). With model jobs the second core is then in
+ * the middle of the other cars, and the update has to wait until it has drawn them all, up to 8 ms. So the
+ * bodies in view are updated before the first job of the frame; the others still when they are drawn. */
+static intptr_t C2_HOOK_CDECL C2UpdateCrushed(br_actor* pActor, void* pArg) {
+    br_model* model = pActor->model;
+    if (pActor->type == BR_ACTOR_MODEL && pActor->render_style != BR_RSTYLE_NONE && model != NULL
+            && (model->flags & BR_MODF_CUSTOM) && model->custom == JitModelUpdate) {
+        BrModelUpdate(model, BR_MODU_VERTEX_POSITIONS);
+        model->flags &= ~BR_MODF_CUSTOM;
+    }
+    return 0;
+}
+
+static void C2UpdateCrushedCars(br_actor* pCamera) {
+    const br_camera* camera = (const br_camera*)pCamera->type_data;
+    float tan_h, side;
+    int i;
+
+    if (C2VitaModelJobsEnabled == 0 || camera->type != BR_CAMERA_PERSPECTIVE_FOV) {
+        return;
+    }
+    tan_h = (float)tan((float)BrAngleToRadian(camera->field_of_view) * .5f) * camera->aspect;
+    side = 1.f + tan_h; /* over sqrt(1 + tan_h^2) */
+    for (i = 0; i < gNum_active_cars; i++) {
+        tCar_spec* car = gActive_car_list[i];
+        br_vector3 to_car, view;
+        float depth;
+        if (car == NULL || car->driver <= 5 || car->car_model_actor == NULL || car->car_master_actor == NULL
+                || car->car_master_actor->render_style == BR_RSTYLE_NONE) {
+            continue;
+        }
+        BrVector3Sub(&to_car, &car->car_master_actor->t.t.translate.t, (br_vector3*)gCamera_to_world.m[3]);
+        BrMatrix34TApplyV(&view, &to_car, &gCamera_to_world);
+        depth = -view.v[2];
+        if (depth < -.5f || depth > camera->yon_z || (float)fabs(view.v[0]) - depth * tan_h > .5f * side) {
+            continue;
+        }
+        DRActorEnumRecurse(car->car_model_actor, C2UpdateCrushed, NULL);
+    }
+}
+
+/* With model jobs (C2_TEST_CARSFIRST=0 turns it off, 1 forces it): the cars' many small
+ * groups go to the second core before the track, which keeps it busy while this thread walks the columns.
+ * The opaque part is depth tested, the rest is sorted later. */
+static int C2CarsFirst(void) {
+    static int on = -1;
+    if (on == -1) {
+        const char* value = getenv("C2_TEST_CARSFIRST");
+        on = value == NULL ? -2 : value[0] == '1';
+    }
+    return on == -2 ? C2VitaModelJobsEnabled != 0 : on;
+}
+#endif
 
 // FUNCTION: CARMA2_HW 0x004e5680
 void C2_HOOK_FASTCALL DoARenderPass(br_matrix34* pMat34, br_actor* pCamera, br_pixelmap* pColour, br_pixelmap* pDepth, float pYon_factor, int pShadows, int pEffects, int pEffects_extra) {
@@ -1351,6 +1728,9 @@ void C2_HOOK_FASTCALL DoARenderPass(br_matrix34* pMat34, br_actor* pCamera, br_p
 #ifdef __vita__
     C2VitaPerfBegin(C2VP_SKY);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(9);
+#endif
 #if defined(__vita__) || defined(C2_FAST_OVERLAY)
     /* The 3D part of the pass (sky, shadows, track, cars, peds, sparks, smoke, rays) writes no CPU 2D
      * pixels (audited 2026-10-21), so its scene begins need not rescan the overlay (~1.3 ms each).
@@ -1451,9 +1831,15 @@ void C2_HOOK_FASTCALL DoARenderPass(br_matrix34* pMat34, br_actor* pCamera, br_p
     C2VitaPerfEnd(C2VP_SKY);
     C2VitaPerfBegin(C2VP_SHADOWS);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(10);
+#endif
     if (pShadows) {
         RenderShadows(gUniverse_actor, &gProgram_state.track_spec, pCamera, pMat34);
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(1);
+#endif
 #ifdef __vita__
     C2VitaPerfEnd(C2VP_SHADOWS);
     C2VitaPerfBegin(C2VP_WORLD);
@@ -1462,9 +1848,23 @@ void C2_HOOK_FASTCALL DoARenderPass(br_matrix34* pMat34, br_actor* pCamera, br_p
     C2VitaPhasePush(C2VP_W_BEGIN);
 #endif
     FixificateClipulatingPlaneyThings();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    /* MJ: mirrors/rear views and all auxiliary scenes remain direct. */
+    if (pEffects_extra && pCamera == gCamera) {
+        C2UpdateCrushedCars(pCamera);
+    }
+    C2VitaMJWorld(pEffects_extra && pCamera == gCamera
+        && (pColour == gRender_screen || pColour == gBack_screen));
+#endif
     BrZbsSceneRenderBegin(gUniverse_actor, pCamera, pColour, pDepth);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJWorld(0); /* one scene only, including recursive callback scenes */
+#endif
 #ifdef __vita__
     C2VitaPhasePop();
+#endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(2);
 #endif
     for (i = CARPOCALYPSE2_ASIZE(gOther_selfs); i > 0; i--) {
         if (i != 2) {
@@ -1476,17 +1876,21 @@ void C2_HOOK_FASTCALL DoARenderPass(br_matrix34* pMat34, br_actor* pCamera, br_p
 #ifdef __vita__
     C2VitaPhasePush(C2VP_W_TRACK);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    int cars_first = C2CarsFirst(); /* once: the job mode can be switched off on an error */
+    if (cars_first) {
+        C2RenderNonTrack();
+    }
+    C2VitaSect(3);
+#endif
     ProcessTrack(gUniverse_actor, &gProgram_state.track_spec, pCamera, pMat34);
 #ifdef __vita__
     C2VitaPhasePop();
     C2VitaPhasePush(C2VP_W_NONTRACK);
 #endif
 #if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
-    {
-        extern unsigned C2VitaActorCounts[4], C2VitaNonTrackActors;
-        unsigned before = C2VitaActorCounts[0];
-        BrZbsSceneRenderAdd(gNon_track_actor);
-        C2VitaNonTrackActors += C2VitaActorCounts[0] - before; /* test: actors walked under the non-track root */
+    if (!cars_first) {
+        C2RenderNonTrack();
     }
 #else
     BrZbsSceneRenderAdd(gNon_track_actor);
@@ -1495,23 +1899,45 @@ void C2_HOOK_FASTCALL DoARenderPass(br_matrix34* pMat34, br_actor* pCamera, br_p
     C2VitaPhasePop();
     C2VitaPhasePush(C2VP_W_LIMBS);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(6);
+#endif
+    /* Model jobs snapshot renderer state and never borrow limb actors. */
     RenderLimbs();
+    /* RenderLollipops is empty; lollipops remains a reserved diagnostic site. */
     RenderLollipops(pColour, pDepth, pCamera, pMat34);
 #ifdef __vita__
     C2VitaPhasePop();
     C2VitaPhasePush(C2VP_W_EFFECTS);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(7);
+#endif
     /* FIXME: DepthEffect(pColour, pDepth) in software render mode? */
     if (pEffects) {
         RenderSparks(pColour, pDepth, pCamera, pMat34, gFrame_period);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        /* Mode 4 copies smoke geometry/opacity; older modes retain their scope. */
+        int c2_mj_smoke_scope = C2VitaModelJobsEnabled && C2VitaModelJobsEnabled != 4 && (gNo_2d_effects || gSmoke_flags || gColumn_flags);
+        if (c2_mj_smoke_scope) C2VitaMJLazyEnterSite(C2MJ_MUTATION, C2MJ_SMOKE);
+#endif
         RenderSmoke(pColour, pDepth, pCamera, pMat34, gFrame_period);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        if (c2_mj_smoke_scope) C2VitaMJLeave();
+#endif
         RenderElectroBastardRays(pColour, pDepth, pCamera, pMat34, gFrame_period);
     }
 #ifdef __vita__
     C2VitaPhasePop();
     C2VitaPhasePush(C2VP_W_END);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(8);
+#endif
     BrZbsSceneRenderEnd();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaSect(21);
+#endif
 #ifdef __vita__
     C2VitaPhasePop();
 #endif
@@ -1777,7 +2203,7 @@ void C2_HOOK_FASTCALL DrawMapBlip(br_pixelmap* pScreen, tCar_spec* pCar, tU32 pT
     br_vector3 map_pos;
     float tv1;
     float tv2;
-    int local_pos[2];
+    float local_pos[2];
     int colour;
     int colours[2];
     float bearing;
@@ -1795,17 +2221,17 @@ void C2_HOOK_FASTCALL DrawMapBlip(br_pixelmap* pScreen, tCar_spec* pCar, tU32 pT
                     || (gCurrent_net_game->type == eNet_game_type_foxy && pCar == gNet_players[gIt_or_fox].car)
                     || (gCurrent_net_game->type != eNet_game_type_6 && gCurrent_net_game->type != eNet_game_type_foxy))) {
 
-        local_pos[0] = (int)((float)(gHeadup_map_half_width + gINT_0068d890 + gINT_0074ab8c) - map_pos.v[0]);
-        local_pos[1] = (int)((float)(gHeadup_map_half_height + gINT_0068c858 + gINT_0074ab88) - map_pos.v[1]);
+        local_pos[0] = (float)(gHeadup_map_half_width + gINT_0068d890 + gINT_0074ab8c) - map_pos.v[0];
+        local_pos[1] = (float)(gHeadup_map_half_height + gINT_0068c858 + gINT_0074ab88) - map_pos.v[1];
         tv1 = 0.f -map_pos.v[2];
-        tv2 = (float)local_pos[1] * (float)local_pos[1] + (float)local_pos[0] * (float)local_pos[0] + tv1 * tv1;
+        tv2 = local_pos[1] * local_pos[1] + local_pos[0] * local_pos[0] + tv1 * tv1;
         if (((gTarget_lock_car_2 == NULL
                 || (!gTarget_lock_enabled && tv2 < gFLOAT_0074ab90)
                 || (gTarget_lock_enabled && pCar == gTarget_lock_car_2)))
                         && !pCar->knackered) {
 
-            gVector2_0068d6d8.v[0] = (float)local_pos[0];
-            gVector2_0068d6d8.v[1] = (float)local_pos[1];
+            gVector2_0068d6d8.v[0] = local_pos[0];
+            gVector2_0068d6d8.v[1] = local_pos[1];
             gFLOAT_0068d6e0 = tv1;
             gTarget_lock_car_2 = pCar;
             gFLOAT_0074ab90 = tv2;
@@ -1814,8 +2240,7 @@ void C2_HOOK_FASTCALL DrawMapBlip(br_pixelmap* pScreen, tCar_spec* pCar, tU32 pT
     if (gMini_map_visible || gMap_view == 2) {
         BrMatrix34Mul(&gCar_in_map_space, pTrans, &gCurrent_race.map_transformation);
         bearing = FastScalarArcTan2(gCar_in_map_space.m[2][0], gCar_in_map_space.m[2][1]);
-        bearing = (360.f - bearing + 12.25f) / 22.5f;
-        arrow_index = ((int)bearing) % 16;
+        arrow_index = (int)((int)(360.f - bearing + 12.25f) / 22.5) % 16;
         if (pCar == NULL || pCar->driver != eDriver_local_human || (pTime & 0x100)) {
             DrawArrow(pScreen, arrow_index, &map_pos, pColour);
         }
@@ -1825,7 +2250,12 @@ void C2_HOOK_FASTCALL DrawMapBlip(br_pixelmap* pScreen, tCar_spec* pCar, tU32 pT
             colours[0] = PaletteEntry16Bit(gRender_palette, pColour);
             colours[1] = PaletteEntry16Bit(gRender_palette, colours[1]);
         }
+#ifndef CARPOCALYPSE2_MATCHING
+        /* the original reads far outside its two colours, which is past the end of a short stack */
+        colour = colours[(pTime & 0x100) != 0];
+#else
         colour = colours[pTime & 0x100];
+#endif
         if (gNet_mode != eNet_mode_none
                 && gCurrent_net_game->type == eNet_game_type_foxy
                 && pCar == gNet_players[gIt_or_fox].car) {
@@ -1863,7 +2293,7 @@ void C2_HOOK_FASTCALL DrawMapBlip(br_pixelmap* pScreen, tCar_spec* pCar, tU32 pT
                 (int)(map_pos.v[0] - 0.5f) - size,
                 (int)(map_pos.v[1] - 0.5f) - size,
                 (int)(map_pos.v[0] + 0.5f) + size,
-                (int)(map_pos.v[1] - 0.5f) + size,
+                (int)(map_pos.v[1] - 0.5f) - size,
                 colour);
             BrPixelmapLine(pScreen,
                 (int)(map_pos.v[0] - 0.5f) - size,
@@ -2133,6 +2563,109 @@ void C2_HOOK_FASTCALL DRPixelmapCopyMapBlack(br_pixelmap* pDest, br_pixelmap* pS
     }
 }
 
+#ifndef CARPOCALYPSE2_MATCHING
+/* Whether the shadow below pCar can be on the screen: a shadow costs its whole scene, also behind the camera.
+ * The light comes from straight above, so the shadow lies in the column below the car, as deep as
+ * ProcessShadow searches for faces (4.4). Outside when both ends of the column are outside one side of the view. */
+static int C2ShadowInView(tCar_spec* pCar, br_actor* pCamera) {
+    static int off = -1;
+    const br_camera* camera = (const br_camera*)pCamera->type_data;
+    const br_bounds3* bounds;
+    br_vector3 to_car, size, end[2];
+    float tan_v, tan_h, radius, side_v, side_h;
+    int i, outside = 31;
+
+    if (off < 0) {
+        const char* value = getenv("C2_TEST_OFF");
+        off = value != NULL && (atoi(value) & 512) != 0;
+    }
+    if (off || camera->type != BR_CAMERA_PERSPECTIVE_FOV
+            || gShadow_light_ray.v[0] != 0.f || gShadow_light_ray.v[2] != 0.f) {
+        return 1;
+    }
+    bounds = &((tUser_crush_data*)pCar->car_model_actor->user)->models[0]->bounds;
+    BrVector3Sub(&size, &bounds->max, &bounds->min);
+    radius = BrVector3Length(&size) + .1f; /* about twice the car's own radius */
+    tan_v = (float)tan((float)BrAngleToRadian(camera->field_of_view) * .5f);
+    tan_h = tan_v * camera->aspect;
+    side_v = radius * (float)sqrt(1.f + tan_v * tan_v);
+    side_h = radius * (float)sqrt(1.f + tan_h * tan_h);
+    BrVector3Sub(&to_car, &pCar->car_master_actor->t.t.translate.t, (br_vector3*)gCamera_to_world.m[3]);
+    for (i = 0; i < 2; i++) {
+        float depth;
+        int out = 0;
+        BrMatrix34TApplyV(&end[i], &to_car, &gCamera_to_world);
+        depth = -end[i].v[2];
+        if (depth < -radius) out |= 1;
+        if (end[i].v[0] - depth * tan_h > side_h) out |= 2;
+        if (-end[i].v[0] - depth * tan_h > side_h) out |= 4;
+        if (end[i].v[1] - depth * tan_v > side_v) out |= 8;
+        if (-end[i].v[1] - depth * tan_v > side_v) out |= 16;
+        outside &= out;
+        to_car.v[1] -= 5.f;
+    }
+    return outside == 0;
+}
+#endif
+
+#ifndef CARPOCALYPSE2_MATCHING
+/* Before RenderAFrame waits for the second core; the cars have their places of this frame. */
+static void C2ShadowsPrepare(void) {
+    int cat, i, j, k, car_count;
+    tCar_spec* the_car;
+    tFace_ref* refs;
+    br_vector3 corner, distance;
+    tBounds box;
+
+    c2_shadow_faces_count = 0;
+    if (gShadow_level == eShadow_none || gAction_replay_mode || gProgram_state.prog_status != eProg_game_ongoing) {
+        return;
+    }
+    for (cat = eVehicle_self; cat <= eVehicle_drone; cat++) {
+        if ((gShadow_level != eShadow_everyone && cat > (gShadow_level == eShadow_us_and_opponents ? eVehicle_rozzer : eVehicle_self))) {
+            break;
+        }
+        car_count = cat == eVehicle_self ? 1 : GetCarCount(cat);
+        for (i = 0; i < car_count; i++) {
+            const br_bounds3* b;
+            the_car = cat == eVehicle_self ? &gProgram_state.current_car : GetCarSpec(cat, i);
+            if (!the_car->active || c2_shadow_faces_count == (int)CARPOCALYPSE2_ASIZE(c2_shadow_faces)) {
+                continue;
+            }
+            BrVector3Sub(&distance, (br_vector3*)gCamera_to_world.m[3], &the_car->car_master_actor->t.t.translate.t);
+            if (BrVector3LengthSquared(&distance) > SHADOW_MAX_RENDER_DISTANCE || IsCarCloaked(the_car) || !C2ShadowInView(the_car, gCamera)
+                    || (the_car->number_of_wheels_on_ground > 2 && GetPrecalculatedFacesUnderCar(the_car, &refs) != 0)) {
+                continue;
+            }
+            /* the same box as in ProcessShadow, from its corners in the same order */
+            b = &((tUser_crush_data*)the_car->car_model_actor->user)->models[0]->bounds;
+            BrVector3Set(&box.original_bounds.min, 1000.f, 1000.f, 1000.f);
+            BrVector3Set(&box.original_bounds.max, -1000.f, -1000.f, -1000.f);
+            for (j = 0; j < 8; j++) {
+                br_vector3 point;
+                BrVector3Set(&point, (j & 3) < 2 ? b->max.v[0] : b->min.v[0], j < 4 ? b->max.v[1] : b->min.v[1],
+                    (j & 3) == 0 || (j & 3) == 3 ? b->max.v[2] : b->min.v[2]);
+                BrMatrix34ApplyP(&corner, &point, &the_car->car_master_actor->t.t.mat);
+                for (k = 0; k < 3; k++) {
+                    if (corner.v[k] < box.original_bounds.min.v[k]) {
+                        box.original_bounds.min.v[k] = corner.v[k];
+                    } else if (corner.v[k] > box.original_bounds.max.v[k]) {
+                        box.original_bounds.max.v[k] = corner.v[k];
+                    }
+                }
+            }
+            box.original_bounds.min.v[1] -= 4.4f;
+            box.mat = &gIdentity34;
+            c2_shadow_faces[c2_shadow_faces_count].box = box.original_bounds;
+            c2_shadow_faces[c2_shadow_faces_count].count = FindFacesInBox(&box, c2_shadow_faces[c2_shadow_faces_count].faces,
+                CARPOCALYPSE2_ASIZE(c2_shadow_faces[0].faces), NULL);
+            c2_shadow_faces_count++;
+            C2ShadowFacesStat[0]++;
+        }
+    }
+}
+#endif
+
 // FUNCTION: CARMA2_HW 0x004e74d0
 void C2_HOOK_FASTCALL RenderShadows(br_actor* pWorld, tTrack_spec* pTrack_spec, br_actor* pCamera, br_matrix34* pCamera_to_world_transform) {
     int cat;
@@ -2145,6 +2678,9 @@ void C2_HOOK_FASTCALL RenderShadows(br_actor* pWorld, tTrack_spec* pTrack_spec, 
     if (gShadow_level == eShadow_none) {
         return;
     }
+#ifndef CARPOCALYPSE2_MATCHING
+    c2_shadow_lit_count = 0;
+#endif
     for (cat = eVehicle_self;; ++cat) {
         int max;
         if (gShadow_level == eShadow_everyone) {
@@ -2173,17 +2709,28 @@ void C2_HOOK_FASTCALL RenderShadows(br_actor* pWorld, tTrack_spec* pTrack_spec, 
             if (IsCarCloaked(the_car)) {
                 continue;
             }
-            if (gAction_replay_mode) {
+            distance_factor = 0.f;
+            if (!gAction_replay_mode) {
+                BrVector3Sub(&camera_to_car, (br_vector3*)gCamera_to_world.m[3], &the_car->car_master_actor->t.t.translate.t);
+                distance_factor = BrVector3LengthSquared(&camera_to_car);
+            }
+#ifndef CARPOCALYPSE2_MATCHING
+            if (distance_factor <= SHADOW_MAX_RENDER_DISTANCE && !C2ShadowInView(the_car, pCamera)) {
                 continue;
             }
-
-            BrVector3Sub(&camera_to_car, (br_vector3*)gCamera_to_world.m[3], &the_car->car_master_actor->t.t.translate.t);
-            distance_factor = BrVector3LengthSquared(&camera_to_car);
-            if (distance_factor <= SHADOW_MAX_RENDER_DISTANCE) {
+#endif
+            if (gAction_replay_mode || distance_factor <= SHADOW_MAX_RENDER_DISTANCE) {
                 ProcessShadow(the_car, gUniverse_actor, &gProgram_state.track_spec, gCamera, &gCamera_to_world, distance_factor);
             }
         }
     }
+#ifndef CARPOCALYPSE2_MATCHING
+    for (i = 0; i < c2_shadow_lit_count; i++) {
+        C2ShadowUnlight(c2_shadow_lit[i]);
+    }
+    c2_shadow_lit_count = -1;
+    c2_shadow_faces_count = 0;
+#endif
     if (gFancy_shadow) {
         for (i = 0; i < gSaved_table_count; i++) {
             gSaved_shade_tables[i].original->height = gSaved_shade_tables[i].copy->height;

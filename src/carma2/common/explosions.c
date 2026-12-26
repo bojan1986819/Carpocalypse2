@@ -74,7 +74,7 @@ void C2_HOOK_FAKE_THISCALL FUN_004f5f60(void* pThis, undefined4 pArg2, undefined
 int C2_HOOK_FAKE_THISCALL PointOutOfSightNotAR(const br_vector3* pPoint, undefined4 pArg2, float pMax_distance) {
 
     if (gAction_replay_mode) {
-        return 1;
+        return 0;
     }
     return PointOutOfSight(pPoint, pArg2, pMax_distance);
 }
@@ -131,7 +131,7 @@ void C2_HOOK_FASTCALL MungeExplosions(void) {
         }
         explosion->actor->t.t.mat = gCamera->t.t.mat;
         BrMatrix34ApplyV(&tv, &explosion->field_0x1c, &explosion->collision_actor->t.t.mat);
-        BrVector3Accumulate(&explosion->actor->t.t.translate.t, &tv);
+        BrVector3Add(&explosion->actor->t.t.translate.t, &explosion->collision_actor->t.t.translate.t, &tv);
         BrMatrix34PreScale(&explosion->actor->t.t.mat,
             (float)explosion->actor->material->colour_map->width * explosion->field_0x14 / 128.f,
             (float)explosion->actor->material->colour_map->height * explosion->field_0x14 / 128.f,

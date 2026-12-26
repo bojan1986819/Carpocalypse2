@@ -1,4 +1,5 @@
 #include "finteray.h"
+#include "car.h"
 
 #include "brucetrk.h"
 #include "crush.h"
@@ -11,6 +12,9 @@
 
 #include <brender/brender.h>
 #include <string.h>
+#ifndef CARPOCALYPSE2_MATCHING
+#include <stdlib.h>
+#endif
 
 #include "carpocalypse2_macros.h"
 
@@ -19,6 +23,16 @@
 extern const br_scalar gFLOAT_0058996c;
 extern const char gEmpty_string_00676920[];
 extern const double gDouble_00589a08;
+#ifdef C2_COLL_STAGES
+extern int C2CollStage;
+#define C2_STAGE(n, stmt) if (C2CollStage == (n)) { stmt; }
+#else
+#define C2_STAGE(n, stmt)
+#endif
+
+#if defined(__ARM_NEON) && !defined(CARPOCALYPSE2_MATCHING)
+#include "c2_edge_apart.h"
+#endif
 
 static float C2_HOOK_FASTCALL FinterayScalar(double value) {
     volatile float scalar = (float)value;
@@ -28,6 +42,84 @@ static float C2_HOOK_FASTCALL FinterayScalar(double value) {
 static double C2_HOOK_FASTCALL FinterayShapeLoadScalar(const br_scalar* input) {
     return *(const volatile br_scalar*)input;
 }
+
+#ifndef CARPOCALYPSE2_MATCHING
+extern int C2CollCheck;
+/* C2_TEST_OFF bit 65536 restores the original pair work. */
+static int C2PairQuick(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* off = getenv("C2_TEST_OFF");
+        on = off == NULL || !(atoi(off) & 65536);
+    }
+    return on;
+}
+
+#ifdef __ARM_NEON
+/* C2_TEST_OFF bit 131072: every edge of a shape against every edge of the other one, as the original does. */
+static int C2PairLines(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* off = getenv("C2_TEST_OFF");
+        on = off == NULL || !(atoi(off) & 131072);
+    }
+    return on;
+}
+unsigned C2PairEdges[2]; /* pairs of edges: left out, tested */
+#endif
+
+/* The records of a test made ahead on another core (C2PairProbe): nothing may be written to the objects then. */
+static float c2_probe_records[0x18 * 0x2c];
+#define C2_PROBING(records) ((const void*)(records) == (const void*)c2_probe_records)
+unsigned C2PairStats[4]; /* pairs, left out, with the same pose, left out but touching (C2_TEST_COLLCHECK) */
+/* Every shape of object 2 lies, before and after the step, beyond the same side of every shape of object 1:
+ * FUN_00427870 gives up on each of these pairs after all their points have been transformed. Here the bounding boxes
+ * answer that first, with 0.02 in reserve (the original's own reserve is 0.005). */
+static int C2PairApart(const tPhysics_object* pObject1, const tPhysics_object* pObject2, const br_matrix34* pStart, const br_matrix34* pEnd) {
+    const tPhysics_shape* shape1;
+    const tPhysics_shape* shape2;
+
+    if (pObject1->shape == NULL || pObject2->shape == NULL) {
+        return 0;
+    }
+    for (shape2 = pObject2->shape; shape2 != NULL; shape2 = shape2->common.next) {
+        const br_vector3* min = &shape2->common.bb.min;
+        const br_vector3* max = &shape2->common.bb.max;
+        float lo[3], hi[3]; /* what both poses have in common: beyond a side means that both are */
+        int j, pose;
+
+        if (shape2->common.type == kCollisionShapeType_Sphere
+                || !(min->v[0] <= max->v[0]) || !(min->v[1] <= max->v[1]) || !(min->v[2] <= max->v[2])) {
+            return 0;
+        }
+        for (pose = 0; pose < 2; pose++) {
+            const br_matrix34* m = pose ? pEnd : pStart;
+            for (j = 0; j < 3; j++) {
+                float centre = m->m[3][j];
+                float extent = 0.02f;
+                int i;
+                for (i = 0; i < 3; i++) {
+                    centre += (min->v[i] + max->v[i]) * .5f * m->m[i][j];
+                    extent += (max->v[i] - min->v[i]) * .5f * (float)fabs(m->m[i][j]);
+                }
+                if (pose == 0 || centre - extent < lo[j]) lo[j] = centre - extent;
+                if (pose == 0 || centre + extent > hi[j]) hi[j] = centre + extent;
+            }
+        }
+        for (shape1 = pObject1->shape; shape1 != NULL; shape1 = shape1->common.next) {
+            const br_bounds* bb = &shape1->common.bb;
+            if (shape1->common.type == kCollisionShapeType_Sphere) {
+                return 0;
+            }
+            if (!(hi[0] < bb->min.v[0] || hi[1] < bb->min.v[1] || hi[2] < bb->min.v[2]
+                    || lo[0] > bb->max.v[0] || lo[1] > bb->max.v[1] || lo[2] > bb->max.v[2])) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+#endif
 
 #pragma auto_inline(off)
 // C2PORT-NONMATCHING: best 1.91% | difftest PASS 2000 trials (difftest/collision_pair_test.py; linked shapes/relative vertices/sphere contacts) | reason VC5 stack layout and x87 scheduling
@@ -57,7 +149,10 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
     int i;
     int contact_count;
     float collision_factor;
-
+#ifndef CARPOCALYPSE2_MATCHING
+    int same_pose;
+    int apart;
+#endif
 
     if (pRecord_count > 0x24) {
         return 0;
@@ -65,9 +160,38 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
 
     BrMatrix34LPInverse(&inverse_object1, &pObject1->transform_matrix);
     BrMatrix34Mul(&object2_to_object1, &pObject2->transform_matrix, &inverse_object1);
-    BrMatrix34LPInverse(&inverse_actor1, &pObject1->actor->t.t.mat);
-    BrMatrix34Mul(&actor2_to_actor1, &pObject2->actor->t.t.mat, &inverse_actor1);
+#ifndef CARPOCALYPSE2_MATCHING
+    /* Identical input bits give the same inverse, product and vertex transforms. */
+    same_pose = C2PairQuick()
+        && memcmp(&pObject1->transform_matrix, &pObject1->actor->t.t.mat, sizeof(br_matrix34)) == 0
+        && memcmp(&pObject2->transform_matrix, &pObject2->actor->t.t.mat, sizeof(br_matrix34)) == 0;
+    if (same_pose) {
+        actor2_to_actor1 = object2_to_object1;
+    } else
+#endif
+    {
+        BrMatrix34LPInverse(&inverse_actor1, &pObject1->actor->t.t.mat);
+        BrMatrix34Mul(&actor2_to_actor1, &pObject2->actor->t.t.mat, &inverse_actor1);
+    }
+#ifndef CARPOCALYPSE2_MATCHING
+    apart = C2PairQuick() && C2PairApart(pObject1, pObject2, &object2_to_object1, &actor2_to_actor1);
+    if (C2_PROBING(pRecords)) {
+        if (apart) {
+            return 0;
+        }
+    } else {
+        C2PairStats[0]++;
+        C2PairStats[2] += same_pose;
+    }
+    if (apart) {
+        C2PairStats[1]++;
+        if (!C2CollCheck) {
+            return 0;
+        }
+    }
+#endif
 
+    C2_STAGE(1, return 0)
     /* Object 2 vertices are expressed in object 1 space; object 1 vertices
      * use the inverse relative transform to enter object 2 space. */
     point_count2 = point_counts2;
@@ -81,6 +205,10 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
                 point.v[1] = (i & 1) ? shape2->box.common.bb.min.v[1] : shape2->box.common.bb.max.v[1];
                 point.v[2] = (i & 4) ? shape2->box.common.bb.min.v[2] : shape2->box.common.bb.max.v[2];
                 BrMatrix34ApplyP(&vertices2_for_shape[i * 2], &point, &object2_to_object1);
+#ifndef CARPOCALYPSE2_MATCHING
+                if (same_pose) vertices2_for_shape[i * 2 + 1] = vertices2_for_shape[i * 2];
+                else
+#endif
                 BrMatrix34ApplyP(&vertices2_for_shape[i * 2 + 1], &point, &actor2_to_actor1);
             }
             break;
@@ -90,6 +218,10 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
             for (i = 0; i < point_count; i++) {
                 point = shape2->polyhedron.polyhedron.points[i];
                 BrMatrix34ApplyP(&vertices2_for_shape[i * 2], &point, &object2_to_object1);
+#ifndef CARPOCALYPSE2_MATCHING
+                if (same_pose) vertices2_for_shape[i * 2 + 1] = vertices2_for_shape[i * 2];
+                else
+#endif
                 BrMatrix34ApplyP(&vertices2_for_shape[i * 2 + 1], &point, &actor2_to_actor1);
             }
             break;
@@ -98,6 +230,10 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
             for (i = 0; i < point_count; i++) {
                 point = shape2->wireframe.wireframe.points[i];
                 BrMatrix34ApplyP(&vertices2_for_shape[i * 2], &point, &object2_to_object1);
+#ifndef CARPOCALYPSE2_MATCHING
+                if (same_pose) vertices2_for_shape[i * 2 + 1] = vertices2_for_shape[i * 2];
+                else
+#endif
                 BrMatrix34ApplyP(&vertices2_for_shape[i * 2 + 1], &point, &actor2_to_actor1);
             }
             break;
@@ -105,6 +241,10 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
             point_count = 1;
             point = shape2->sphere.sphere.center;
             BrMatrix34ApplyP(&vertices2_for_shape[0], &point, &object2_to_object1);
+#ifndef CARPOCALYPSE2_MATCHING
+            if (same_pose) vertices2_for_shape[1] = vertices2_for_shape[0];
+            else
+#endif
             BrMatrix34ApplyP(&vertices2_for_shape[1], &point, &actor2_to_actor1);
             break;
         default:
@@ -116,6 +256,7 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
         vertices2_for_shape += point_count * 2;
     }
 
+    C2_STAGE(2, return 0)
     point_count1 = point_counts1;
     vertices1_for_shape = &vertices1[0][0];
     for (shape1 = pObject1->shape; shape1 != NULL; shape1 = shape1->common.next) {
@@ -130,10 +271,16 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
                 translated_point.v[1] = point.v[1] - object2_to_object1.m[3][1];
                 translated_point.v[2] = point.v[2] - object2_to_object1.m[3][2];
                 BrMatrix34TApplyV(&vertices1_for_shape[i * 2], &translated_point, &object2_to_object1);
-                translated_point.v[0] = point.v[0] - actor2_to_actor1.m[3][0];
-                translated_point.v[1] = point.v[1] - actor2_to_actor1.m[3][1];
-                translated_point.v[2] = point.v[2] - actor2_to_actor1.m[3][2];
-                BrMatrix34TApplyV(&vertices1_for_shape[i * 2 + 1], &translated_point, &actor2_to_actor1);
+#ifndef CARPOCALYPSE2_MATCHING
+                if (same_pose) vertices1_for_shape[i * 2 + 1] = vertices1_for_shape[i * 2];
+                else
+#endif
+                {
+                    translated_point.v[0] = point.v[0] - actor2_to_actor1.m[3][0];
+                    translated_point.v[1] = point.v[1] - actor2_to_actor1.m[3][1];
+                    translated_point.v[2] = point.v[2] - actor2_to_actor1.m[3][2];
+                    BrMatrix34TApplyV(&vertices1_for_shape[i * 2 + 1], &translated_point, &actor2_to_actor1);
+                }
             }
             break;
         case kCollisionShapeType_Polyhedron:
@@ -145,10 +292,16 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
                 translated_point.v[1] = point.v[1] - object2_to_object1.m[3][1];
                 translated_point.v[2] = point.v[2] - object2_to_object1.m[3][2];
                 BrMatrix34TApplyV(&vertices1_for_shape[i * 2], &translated_point, &object2_to_object1);
-                translated_point.v[0] = point.v[0] - actor2_to_actor1.m[3][0];
-                translated_point.v[1] = point.v[1] - actor2_to_actor1.m[3][1];
-                translated_point.v[2] = point.v[2] - actor2_to_actor1.m[3][2];
-                BrMatrix34TApplyV(&vertices1_for_shape[i * 2 + 1], &translated_point, &actor2_to_actor1);
+#ifndef CARPOCALYPSE2_MATCHING
+                if (same_pose) vertices1_for_shape[i * 2 + 1] = vertices1_for_shape[i * 2];
+                else
+#endif
+                {
+                    translated_point.v[0] = point.v[0] - actor2_to_actor1.m[3][0];
+                    translated_point.v[1] = point.v[1] - actor2_to_actor1.m[3][1];
+                    translated_point.v[2] = point.v[2] - actor2_to_actor1.m[3][2];
+                    BrMatrix34TApplyV(&vertices1_for_shape[i * 2 + 1], &translated_point, &actor2_to_actor1);
+                }
             }
             break;
         case kCollisionShapeType_Wireframe:
@@ -159,10 +312,16 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
                 translated_point.v[1] = point.v[1] - object2_to_object1.m[3][1];
                 translated_point.v[2] = point.v[2] - object2_to_object1.m[3][2];
                 BrMatrix34TApplyV(&vertices1_for_shape[i * 2], &translated_point, &object2_to_object1);
-                translated_point.v[0] = point.v[0] - actor2_to_actor1.m[3][0];
-                translated_point.v[1] = point.v[1] - actor2_to_actor1.m[3][1];
-                translated_point.v[2] = point.v[2] - actor2_to_actor1.m[3][2];
-                BrMatrix34TApplyV(&vertices1_for_shape[i * 2 + 1], &translated_point, &actor2_to_actor1);
+#ifndef CARPOCALYPSE2_MATCHING
+                if (same_pose) vertices1_for_shape[i * 2 + 1] = vertices1_for_shape[i * 2];
+                else
+#endif
+                {
+                    translated_point.v[0] = point.v[0] - actor2_to_actor1.m[3][0];
+                    translated_point.v[1] = point.v[1] - actor2_to_actor1.m[3][1];
+                    translated_point.v[2] = point.v[2] - actor2_to_actor1.m[3][2];
+                    BrMatrix34TApplyV(&vertices1_for_shape[i * 2 + 1], &translated_point, &actor2_to_actor1);
+                }
             }
             break;
         case kCollisionShapeType_Sphere:
@@ -172,10 +331,16 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
             translated_point.v[1] = point.v[1] - object2_to_object1.m[3][1];
             translated_point.v[2] = point.v[2] - object2_to_object1.m[3][2];
             BrMatrix34TApplyV(&vertices1_for_shape[0], &translated_point, &object2_to_object1);
-            translated_point.v[0] = point.v[0] - actor2_to_actor1.m[3][0];
-            translated_point.v[1] = point.v[1] - actor2_to_actor1.m[3][1];
-            translated_point.v[2] = point.v[2] - actor2_to_actor1.m[3][2];
-            BrMatrix34TApplyV(&vertices1_for_shape[1], &translated_point, &actor2_to_actor1);
+#ifndef CARPOCALYPSE2_MATCHING
+            if (same_pose) vertices1_for_shape[1] = vertices1_for_shape[0];
+            else
+#endif
+            {
+                translated_point.v[0] = point.v[0] - actor2_to_actor1.m[3][0];
+                translated_point.v[1] = point.v[1] - actor2_to_actor1.m[3][1];
+                translated_point.v[2] = point.v[2] - actor2_to_actor1.m[3][2];
+                BrMatrix34TApplyV(&vertices1_for_shape[1], &translated_point, &actor2_to_actor1);
+            }
             break;
         default:
             PhysicsError(ePhysicsError_UnknownShapeType, NULL);
@@ -186,6 +351,7 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
         vertices1_for_shape += point_count * 2;
     }
 
+    C2_STAGE(3, return 0)
     contact_count = 0;
     point_count1_for_shape = point_counts1;
     vertices1_for_shape = &vertices1[0][0];
@@ -269,6 +435,13 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
         float normal_dot;
         int result;
 
+#ifndef CARPOCALYPSE2_MATCHING
+        if (C2_PROBING(pRecords)) {
+            return 1;
+        }
+        C2PairStats[3] += apart;
+#endif
+
         pObject1->omega = pObject1->rotate_omega;
         pObject2->omega = pObject2->rotate_omega;
         result = 1;
@@ -296,6 +469,18 @@ int C2_HOOK_FASTCALL FUN_00425ca0(tPhysics_object* pObject1, tPhysics_object* pO
     return 0;
 }
 #pragma auto_inline(on)
+#ifndef CARPOCALYPSE2_MATCHING
+/* One thread only: 0 when the two objects do not touch, 1 when they do or the test would write something. */
+void C2PairProbeInit(void) { /* the switches are read before there are two threads */
+    C2PairQuick();
+#ifdef __ARM_NEON
+    C2PairLines();
+#endif
+}
+int C2PairProbe(tPhysics_object* pObject1, tPhysics_object* pObject2) {
+    return FUN_00425ca0(pObject1, pObject2, c2_probe_records, 0);
+}
+#endif
 
 extern br_scalar gFloat_005896d4;
 extern const br_scalar gFLOAT_00589968;
@@ -477,7 +662,7 @@ const double gDouble_00589fe0 = -0.002;
 const double gDouble_0058a000 = 0.002;
 
 // GLOBAL: CARMA2_HW 0x0058a038
-const float gUNK_0058a038 = -0.002f;
+const float gUNK_0058a038 = -0.005f;
 
 // GLOBAL: CARMA2_HW 0x00589fac
 const float gUNK_00589fac = 0.0f;
@@ -1612,6 +1797,15 @@ void C2_HOOK_FASTCALL FUN_0041e360(br_vector3* pRay_pos, br_vector3* pRay_dir, b
     ActorFindFace(&scaled_ray_pos, &scaled_ray_dir, gTrack_actor, pNor, pT, &material, NULL);
 }
 
+#ifndef CARPOCALYPSE2_MATCHING
+/* raycast.c, collision of a shape with the track */
+typedef struct { float lo[3], hi[3]; } c2_box;
+extern c2_box C2CollFaceBox[];
+extern int C2CollFacesOn, C2CollCheck;
+extern unsigned C2CollStats[5];
+extern void C2CollMistake(int pKind, const c2_box* a, const c2_box* b, float pT, const float* pMore);
+extern int C2CollRayApart(const br_vector3* pPosition, const br_vector3* pDirection, c2_box* pRay);
+#endif
 // FUNCTION: CARMA2_HW 0x004225f0
 tFace_ref* C2_HOOK_FASTCALL FUN_004225f0(br_vector3* pPosition, br_vector3* pDirection, br_vector3* pNormal, br_scalar* pT, br_vector3* pCollision_position, tFace_ref* pFaces, int pCount) {
     br_vector3 normal;
@@ -1622,10 +1816,33 @@ tFace_ref* C2_HOOK_FASTCALL FUN_004225f0(br_vector3* pPosition, br_vector3* pDir
 
     C2_HOOK_STATIC_ASSERT_STRUCT_OFFSET(tFace_ref, flags, 0x40);
 
+#ifndef CARPOCALYPSE2_MATCHING
+    c2_box ray;
+    const c2_box* box = NULL;
+    if (C2CollFacesOn) {
+        C2CollRayApart(pPosition, pDirection, &ray);
+        box = &C2CollFaceBox[pFaces - gFace_list__car];
+    }
+#endif
     *pT = 2.f;
     for (i = 0; i < pCount; i++, pFaces++) {
+#ifndef CARPOCALYPSE2_MATCHING
+        int apart = box != NULL && (box[i].lo[0] > ray.hi[0] || ray.lo[0] > box[i].hi[0]
+            || box[i].lo[1] > ray.hi[1] || ray.lo[1] > box[i].hi[1]
+            || box[i].lo[2] > ray.hi[2] || ray.lo[2] > box[i].hi[2]);
+        C2CollStats[apart ? 0 : 1]++;
+        if (apart && !C2CollCheck) {
+            continue;
+        }
+#endif
         if ((pFaces->flags & 0x80) == 0) {
             CheckSingleFace(pFaces, pPosition, pDirection, &normal, &t, &collision_position);
+#ifndef CARPOCALYPSE2_MATCHING
+            if (apart && t < 2.f) {
+                C2CollStats[4]++;
+                C2CollMistake(0, &ray, &box[i], t, NULL);
+            }
+#endif
             if (t < *pT) {
                 *pT = t;
                 BrVector3Copy(pNormal, &normal);
@@ -2756,6 +2973,7 @@ int C2_HOOK_FASTCALL FUN_00427870(tPhysics_object* pObject1, tPhysics_object* pO
         } while (i < pCount2);
     }
     if (common2 != 0) return pRecord_count;
+    C2_STAGE(4, return pRecord_count)
 
     i = 0;
     if (pCount1 > 0) {
@@ -2781,6 +2999,7 @@ int C2_HOOK_FASTCALL FUN_00427870(tPhysics_object* pObject1, tPhysics_object* pO
         } while (i < pCount1);
     }
     if (common1 != 0) return pRecord_count;
+    C2_STAGE(5, return pRecord_count)
 
     count_before = pRecord_count;
     if (((pObject1->flags | pObject2->flags) & 0x100) != 0) {
@@ -2815,6 +3034,9 @@ int C2_HOOK_FASTCALL FUN_00427870(tPhysics_object* pObject1, tPhysics_object* pO
         normal.v[2] = -normal.v[2];
         count_after = FUN_00427fd0(pObject2, pObject1, pShape2, pShape1, (int)pVertices2, (float*)pRecords, count_after, pArg11, local_80, &collided, normal.v);
         if (collided != 0) {
+#ifndef CARPOCALYPSE2_MATCHING
+            if (C2_PROBING(pRecords)) return 1;
+#endif
             pObject1->flags |= 0x200;
             pObject2->flags |= 0x200;
             if (pObject1->parent != NULL && pObject1->parent == pObject2->parent) return count_before;
@@ -2826,10 +3048,17 @@ int C2_HOOK_FASTCALL FUN_00427870(tPhysics_object* pObject1, tPhysics_object* pO
         vertices_arg.pointer = pVertices1;
         pRecord_count = FUN_00428530(pObject1, pObject2, pShape1, pShape2, vertices_arg.scalar, pCount1, (float*)pRecords, pRecord_count, pArg11, local_40);
     }
+#ifndef CARPOCALYPSE2_MATCHING
+    if (C2_PROBING(pRecords) && pRecord_count != 0) return pRecord_count;
+#endif
     if (pShape1->common.type != 2) {
         vertices_arg.pointer = pVertices2;
         pRecord_count = FUN_00428530(pObject2, pObject1, pShape2, pShape1, vertices_arg.scalar, pCount2, (float*)pRecords, pRecord_count, pArg11, local_80);
     }
+    C2_STAGE(6, return pRecord_count)
+#ifndef CARPOCALYPSE2_MATCHING
+    if (C2_PROBING(pRecords) && pRecord_count != 0) return pRecord_count;
+#endif
     if (pRecord_count != 0 && pObject1 != *(tPhysics_object**)((tU8*)pRecords + count_before * 0x60 + 4)) {
         return FUN_004287a0(pObject2, pObject1, pShape2, pShape1, pVertices2, pVertices1, pRecords, pRecord_count, pArg11, local_80, local_40);
     }
@@ -2864,6 +3093,17 @@ int C2_HOOK_FASTCALL FUN_004287a0(tPhysics_object* pObject1, tPhysics_object* pO
     tU8 edge_indices[188];
     br_vector3 edge_starts[186];
     br_vector3 edge_deltas[186];
+#ifndef CARPOCALYPSE2_MATCHING
+    int cached_ray;
+    int cached_ray_valid;
+    int cache_ray_on;
+#ifdef __ARM_NEON
+    int pair_lines = C2PairLines();
+    float c2_pair_lanes[9][186 + 6]; /* start, direction, direction of length 1 of the still edges */
+    float parallel = 0.f, reach = 0.f;
+    br_vector3 middle;
+#endif
+#endif
 
     /* Retail: 186 starts/deltas and one contiguous 0x60-byte candidate. */
     C2_HOOK_BUG_ON(sizeof(candidate) != 0x60);
@@ -2910,6 +3150,12 @@ int C2_HOOK_FASTCALL FUN_004287a0(tPhysics_object* pObject1, tPhysics_object* pO
         break;
     }
 
+#ifndef CARPOCALYPSE2_MATCHING
+    cache_ray_on = C2PairQuick() && (pShape2->common.type == kCollisionShapeType_Box
+        || pShape2->common.type == kCollisionShapeType_Polyhedron
+        || pShape2->common.type == kCollisionShapeType_Wireframe_Polyhedron
+        || pShape2->common.type == kCollisionShapeType_Wireframe);
+#endif
     iVar9 = 0;
     local_12e0 = 0;
     local_12cc = 0;
@@ -2960,14 +3206,44 @@ copy_shape_points:
             }
             local_12cc++;
             pbVar8 += 2;
+#ifndef CARPOCALYPSE2_MATCHING
+            if (local_12e0 == 186) { /* edge_starts and edge_deltas are full */
+                break;
+            }
+#endif
         } while (local_12cc < local_12dc);
     }
 
+#if defined(__ARM_NEON) && !defined(CARPOCALYPSE2_MATCHING)
+    if (pair_lines) {
+        int edge, k;
+        for (edge = 0; edge < local_12e0; edge++) {
+            for (k = 0; k < 3; k++) {
+                c2_pair_lanes[k][edge] = edge_starts[edge].v[k];
+                c2_pair_lanes[3 + k][edge] = edge_deltas[edge].v[k];
+            }
+            {
+                float length = 1.f / sqrtf(BrVector3LengthSquared(&edge_deltas[edge]));
+                for (k = 0; k < 3; k++) {
+                    c2_pair_lanes[6 + k][edge] = edge_deltas[edge].v[k] * length;
+                }
+            }
+        }
+        for (; edge > 0 && (edge & 3) != 0; edge++) { /* the rest of the last four */
+            for (k = 0; k < 9; k++) {
+                c2_pair_lanes[k][edge] = c2_pair_lanes[k][edge - 1];
+            }
+        }
+    }
+#endif
     if (0 < local_12e8) {
         do {
             bVar5 = pVisibility1[local_12ec[1]];
             bVar6 = pVisibility1[local_12ec[0]];
             if ((bVar5 & bVar6) == 0 && bVar6 != 0xff && bVar5 != 0xff) {
+#ifndef CARPOCALYPSE2_MATCHING
+                cached_ray_valid = 0;
+#endif
                 iVar9 = 0;
                 edge_direction.v[0] = ((const float*)((const tU8*)pVertices1 + (tU32)local_12ec[1] * 0x18))[0]
                     - ((const float*)((const tU8*)pVertices1 + (tU32)local_12ec[0] * 0x18))[0];
@@ -2987,25 +3263,96 @@ copy_shape_points:
                     - ((const float*)((const tU8*)pVertices1 + (tU32)local_12ec[0] * 0x18))[1];
                 vertex_motion.v[2] = ((const float*)((const tU8*)pVertices1 + (tU32)local_12ec[0] * 0x18))[5]
                     - ((const float*)((const tU8*)pVertices1 + (tU32)local_12ec[0] * 0x18))[2];
+#if defined(__ARM_NEON) && !defined(CARPOCALYPSE2_MATCHING)
+                /* the moving edge must not become parallel to the still one: as in C2CollEdgesBegin */
+                parallel = 0.0005f * BrVector3LengthSquared(&edge_direction) + 4.f * BrVector3LengthSquared(&edge_motion);
+                if (pair_lines) { /* for C2EdgesFar4 */
+                    int k;
+                    reach = (sqrtf(BrVector3LengthSquared(&edge_direction)) + sqrtf(BrVector3LengthSquared(&vertex_motion))) * .5f
+                        + sqrtf(BrVector3LengthSquared(&edge_motion)) * .75f + 0.02f;
+                    reach *= reach * 1.0001f;
+                    for (k = 0; k < 3; k++) {
+                        middle.v[k] = ((const float*)((const tU8*)pVertices1 + (tU32)local_12ec[0] * 0x18))[k]
+                            + (edge_direction.v[k] + vertex_motion.v[k]) * .5f + edge_motion.v[k] * .25f;
+                    }
+                }
+#endif
                 if (0 < local_12e0) {
+#if defined(__ARM_NEON) && !defined(CARPOCALYPSE2_MATCHING)
+                    const float* start = (const float*)((const tU8*)pVertices1 + (tU32)local_12ec[0] * 0x18);
+                    unsigned four = 0;
+#endif
                     do {
+#if defined(__ARM_NEON) && !defined(CARPOCALYPSE2_MATCHING)
+                        int apart = 0;
+                        if (pair_lines) {
+                            int edge = iVar9 / 0xc;
+                            if ((edge & 3) == 0) {
+                                float32x4_t p[3], d[3], c[3], a[3], m[3], t[3];
+                                int k;
+                                if (!C2CollCheck && C2EdgesFar4(&c2_pair_lanes[0][edge], &c2_pair_lanes[1][edge], &c2_pair_lanes[2][edge],
+                                        &c2_pair_lanes[6][edge], &c2_pair_lanes[7][edge], &c2_pair_lanes[8][edge],
+                                        middle.v, edge_direction.v, reach, BrVector3LengthSquared(&edge_direction) - parallel)) {
+                                    if (!C2_PROBING(pRecords)) C2PairEdges[0] += local_12e0 - edge < 4 ? local_12e0 - edge : 4;
+                                    iVar9 += 4 * 0xc;
+                                    continue;
+                                }
+                                for (k = 0; k < 3; k++) {
+                                    p[k] = vld1q_f32(&c2_pair_lanes[k][edge]);
+                                    d[k] = vld1q_f32(&c2_pair_lanes[3 + k][edge]);
+                                    a[k] = vdupq_n_f32(edge_direction.v[k]);
+                                    m[k] = vdupq_n_f32(vertex_motion.v[k]);
+                                    t[k] = vdupq_n_f32(edge_motion.v[k]);
+                                    c[k] = vdupq_n_f32(start[k] + (edge_direction.v[k] + vertex_motion.v[k]) * .5f + edge_motion.v[k] * .25f);
+                                }
+                                four = C2EdgeBits4(C2EdgesApart4(p, d, c, a, m, t, vdupq_n_f32(parallel), 0.02f));
+                            }
+                            apart = (four >> (edge & 3)) & 1;
+                            if (!C2_PROBING(pRecords)) C2PairEdges[apart ? 0 : 1]++;
+                            if (apart && !C2CollCheck) {
+                                iVar9 += 0xc;
+                                continue;
+                            }
+                        }
+#endif
                         iVar7 = FUN_00424990((float*)((tU8*)edge_starts + iVar9),
                                 (float*)((tU8*)edge_deltas + iVar9),
                                 (float*)((const tU8*)pVertices1 + (tU32)local_12ec[0] * 0x18),
                                 edge_direction.v, vertex_motion.v, edge_motion.v, (float*)&candidate, 0,
                                 (int)(tU32)pObject1, (int)(tU32)pObject2);
+#if defined(__ARM_NEON) && !defined(CARPOCALYPSE2_MATCHING)
+                        if (apart && iVar7 != 0 && !C2_PROBING(pRecords)) C2PairStats[3]++;
+#endif
                         if (iVar7 != 0) {
                             bVar5 = edge_indices[iVar9 / 0xc];
-                            iVar7 = ShapeRayCast(
-                                (const br_vector3*)((const tU8*)pVertices1 + (tU32)local_12ec[0] * 0x18),
-                                (const br_vector3*)((const tU8*)pVertices1 + (tU32)local_12ec[1] * 0x18),
-                                pShape2, &hit_position, &ray_factor, NULL);
+#ifndef CARPOCALYPSE2_MATCHING
+                            /* This cast depends only on the current outer edge. Its output
+                             * position and factor are never read here, only its return value. */
+                            if (cache_ray_on && cached_ray_valid) {
+                                iVar7 = cached_ray;
+                            } else
+#endif
+                            {
+                                iVar7 = ShapeRayCast(
+                                    (const br_vector3*)((const tU8*)pVertices1 + (tU32)local_12ec[0] * 0x18),
+                                    (const br_vector3*)((const tU8*)pVertices1 + (tU32)local_12ec[1] * 0x18),
+                                    pShape2, &hit_position, &ray_factor, NULL);
+#ifndef CARPOCALYPSE2_MATCHING
+                                if (cache_ray_on) {
+                                    cached_ray = iVar7;
+                                    cached_ray_valid = 1;
+                                }
+#endif
+                            }
                             if (iVar7 == 0) {
                                 iVar7 = ShapeRayCast(
                                     (const br_vector3*)((const tU8*)pVertices2 + (tU32)local_12e4[(tU32)bVar5 * 2] * 0x18),
                                     (const br_vector3*)((const tU8*)pVertices2 + (tU32)local_12e4[(tU32)bVar5 * 2 + 1] * 0x18),
                                     pShape1, &hit_position, &ray_factor, NULL);
                                 if (iVar7 == 0) {
+#ifndef CARPOCALYPSE2_MATCHING
+                                    if (C2_PROBING(pRecords)) return 1;
+#endif
                                     pRecord_count = FUN_004268a0((float*)pRecords, &candidate.anchor1,
                                             *(float*)&candidate.field_0x00, &candidate.anchor2,
                                             &candidate.axis1, pRecord_count, pObject1, pObject2,
@@ -3164,6 +3511,9 @@ int C2_HOOK_FASTCALL FUN_00428530(tPhysics_object* pObject1, tPhysics_object* pO
                         (br_vector3*)((tU8*)local.edge_record + 0xc), pShape,
                         &local.hit_position_and_corner[0], &local.shape_normal, &pT)) != 0) {
                 if (uVar3 == 0xFFFFFFFF) {
+#ifndef CARPOCALYPSE2_MATCHING
+                    if (C2_PROBING(pRecords)) return 1;
+#endif
                     pEdge_visibility[iVar4] = 0xFF;
                     pObject1->flags |= 0x200;
                     pObject2->flags |= 0x200;

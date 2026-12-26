@@ -1,6 +1,9 @@
 #include "brassert.h"
 
 #include "drv.h"
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+#include "../../../carma2/platform/sdl3/vita_perf.h"
+#endif
 #include "commonrend.h"
 
 #include "shortcut.h"
@@ -92,6 +95,34 @@ static void negate_y_row(br_matrix4* m) {
 ** A good reference of the types is here:
 ** http://cse.csusb.edu/tongyu/courses/cs520/notes/glsl.php
 */
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+/* BrMatrix4Inverse of an affine matrix (a br_matrix34), with the same answer for a singular one (its adjoint) */
+static void affine_inverse(br_matrix4* out, const br_matrix34* a) {
+    const br_scalar (*m)[3] = a->m;
+    br_scalar c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
+    br_scalar c10 = m[1][2] * m[2][0] - m[1][0] * m[2][2];
+    br_scalar c20 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
+    br_scalar det = m[0][0] * c00 + m[0][1] * c10 + m[0][2] * c20;
+    int singular = det < 0.f ? det > -2.f * BR_SCALAR_EPSILON : det < 2.f * BR_SCALAR_EPSILON;
+    br_scalar scale = singular ? 1.f : 1.f / det;
+    int i;
+    out->m[0][0] = c00 * scale;
+    out->m[1][0] = c10 * scale;
+    out->m[2][0] = c20 * scale;
+    out->m[0][1] = (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * scale;
+    out->m[1][1] = (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * scale;
+    out->m[2][1] = (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * scale;
+    out->m[0][2] = (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * scale;
+    out->m[1][2] = (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * scale;
+    out->m[2][2] = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * scale;
+    for (i = 0; i < 3; i++) {
+        out->m[i][3] = 0.f;
+        out->m[3][i] = -(m[3][0] * out->m[0][i] + m[3][1] * out->m[1][i] + m[3][2] * out->m[2][i]);
+    }
+    out->m[3][3] = singular ? det : 1.f;
+}
+#endif
+
 static void UpdateMatrices(state_cache* cache, state_matrix* matrix) {
     if (matrix->view_to_environment_hint != BRT_DONT_CARE) {
         br_matrix34 tmp;
@@ -122,7 +153,11 @@ static void UpdateMatrices(state_cache* cache, state_matrix* matrix) {
     /*
      * Inverse of ModelView.
      */
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    affine_inverse(&cache->model.view_to_model, &matrix->model_to_view);
+#else
     BrMatrix4Inverse(&cache->model.view_to_model, &cache->model.mv);
+#endif
 
     /*
      * MVP Matrix
@@ -204,12 +239,17 @@ void BREND_FN(State, UpdateModel)(state_cache* cache, state_matrix* matrix) {
 #if defined(__vita__) && defined(BREND_DRIVER_GL)
     static unsigned checks, hits;
     int same = cache->model_input_valid && !memcmp(&cache->model_input, matrix, sizeof(*matrix));
-    hits += same;
-    if (++checks % 8192 == 0) {
-        extern void C2VitaLog(const char*, ...);
-        C2VitaLog("VITA MATRIX checks=%u hits=%u\n", checks, hits);
+    /* These legacy diagnostics are shared statics; neither core touches them
+     * while model jobs can execute alongside main's matrix queries. */
+    if (!C2VitaModelJobsEnabled) {
+        hits += same;
+        if (++checks % 8192 == 0) {
+            extern void C2VitaLog(const char*, ...);
+            C2VitaLog("VITA MATRIX checks=%u hits=%u\n", checks, hits);
+        }
     }
     if (same) return;
+    C2VitaPerfCount(C2VPC_UPDATE_MISSES);
 #endif
     UpdateMatrices(cache, matrix);
 
@@ -221,6 +261,9 @@ void BREND_FN(State, UpdateModel)(state_cache* cache, state_matrix* matrix) {
 }
 
 void BREND_FN(State, UpdateScene)(state_cache* cache, state_stack* state) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaPhasePush(C2VP_SCENE_CACHE);
+#endif
 #if defined(BREND_DRIVER_GL)
     ASSERT(state->output.colour);
     cache->fbo = state->output.colour->asBack.glFbo;
@@ -232,6 +275,9 @@ void BREND_FN(State, UpdateScene)(state_cache* cache, state_stack* state) {
     ProcessClipPlanes(cache, state->clip);
 
     cache->scene.yon_z = state->matrix.yon_z;
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaPhasePop();
+#endif
 }
 
 static void ResetCacheLight(shader_data_light* alp) {

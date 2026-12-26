@@ -89,6 +89,10 @@ int C2_HOOK_FASTCALL DoVerifyQuit(int pReplace_background) {
         return 1;
     }
     if (gProgram_state.racing != 0) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        extern void C2VitaWaitRenderJobs(void);
+        C2VitaWaitRenderJobs();
+#endif
         FadePaletteDown();
         ClearEntireScreen();
         GoingToInterfaceFromRace();

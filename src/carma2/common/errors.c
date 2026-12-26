@@ -282,8 +282,9 @@ void C2_NORETURN C2_HOOK_CDECL FatalError(int pStr_index, ...) {
 
     dr_dprintf(the_str);
 #ifdef __vita__
-    if (gDiagnostic_file != NULL) {
-        fflush(gDiagnostic_file);
+    {
+        extern void C2VitaLogFlush(void);
+        C2VitaLogFlush();
     }
 #endif
     PDFatalError(the_str);
@@ -291,7 +292,10 @@ void C2_NORETURN C2_HOOK_CDECL FatalError(int pStr_index, ...) {
 
 // FUNCTION: CARMA2_HW 0x0044c570
 void C2_HOOK_FASTCALL CloseDiagnostics(void) {
-
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    extern void C2VitaLogFlush(void);
+    C2VitaLogFlush(); /* the lines still waiting for the log thread */
+#endif
 }
 
 // FUNCTION: CARMA2_HW 0x0044c580
@@ -300,17 +304,27 @@ void C2_HOOK_FASTCALL OpenDiagnostics(void) {
     // FIXME: use c2_stdio functions
     //    gDiagnostic_file = fopen("DIAGNOST.TXT", "w");
 #ifdef __vita__
+    static int opened;
+    if (opened) {
+        return;
+    }
+    opened = 1;
     remove("DIAGNOST.PREV.TXT");
     rename("DIAGNOST.TXT", "DIAGNOST.PREV.TXT");
+    {
+        extern int C2VitaDiagOpen(const char* path);
+        extern void C2VitaDiagWrite(const char* text, int length);
+        static const char head[] = "DIAGNOSTIC OUTPUT\nDate / time : " __DATE__ " : " __TIME__ "\n\n\n";
+        if (C2VitaDiagOpen("ux0:/data/c2port/DIAGNOST.TXT")) {
+            C2VitaDiagWrite(head, (int)sizeof(head) - 1);
+        }
+        return;
+    }
 #endif
     gDiagnostic_file = fopen("DIAGNOST.TXT", "w");
     if (gDiagnostic_file == NULL) {
         return;
     }
-#ifdef __vita__
-    /* a stdio buffer fill is a synchronous card write (~8 ms): fill rarely; dr_dprintf flushes */
-    setvbuf(gDiagnostic_file, NULL, _IOFBF, 64 * 1024);
-#endif
     fputs("DIAGNOSTIC OUTPUT\n", gDiagnostic_file);
     // todo: generate a real date
     fprintf(gDiagnostic_file, "Date / time : %s\n\n\n", __DATE__ " : " __TIME__);
@@ -324,6 +338,25 @@ void C2_HOOK_CDECL dr_dprintf(const char* fmt_string, ...) {
     va_list args;
     tU32 the_time;
 
+#ifdef __vita__
+    {
+        extern void C2VitaDiagWrite(const char* text, int length);
+        char text[1200];
+        int length, more;
+        OpenDiagnostics();
+        the_time = PDGetTotalTime();
+        length = snprintf(text, sizeof(text), "%7d.%03d: ", (int)(the_time / 1000), (int)(the_time % 1000));
+        va_start(args, fmt_string);
+        more = vsnprintf(text + length, sizeof(text) - length - 1, fmt_string, args);
+        va_end(args);
+        if (more > 0) {
+            length += more < (int)sizeof(text) - length - 1 ? more : (int)sizeof(text) - length - 2;
+        }
+        text[length++] = '\n';
+        C2VitaDiagWrite(text, length);
+        return;
+    }
+#endif
 #ifndef CARPOCALYPSE2_MATCHING
     if (gDiagnostic_file == NULL) {
         OpenDiagnostics();
@@ -337,20 +370,7 @@ void C2_HOOK_CDECL dr_dprintf(const char* fmt_string, ...) {
 
     fputs("\n", gDiagnostic_file);
 
-#ifdef __vita__
-    /* A flush is a synchronous memory-card write on the Vita (tens of ms): bursts of
-     * diagnostics inside physics (peds falling, car repair) froze the race. Flush at most
-     * every 2 s; FatalError flushes before exiting. */
-    {
-        static tU32 last_flush;
-        if (the_time - last_flush >= 2000) {
-            last_flush = the_time;
-            fflush(gDiagnostic_file);
-        }
-    }
-#else
     fflush(gDiagnostic_file);
-#endif
 #endif
 }
 

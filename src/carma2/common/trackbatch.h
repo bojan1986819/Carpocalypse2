@@ -21,4 +21,19 @@ void C2TrackBatchModelChanged(br_model* pModel);
 /* RenderTrack: adds the enabled blocks overlapping the visible column rectangle. */
 void C2TrackBatchRender(int pMin_x, int pMax_x, int pMin_z, int pMax_z);
 
+/* RenderTrack, before the columns are drawn: takes changed objects out of the blocks about to be
+ * drawn and re-checks a few column draw lists. */
+void C2TrackBatchCheck(int pMin_x, int pMax_x, int pMin_z, int pMax_z);
+void C2TrackBatchCheckAhead(void); /* Vita: starts the check of the next frame on the third core */
+
+/* RenderTrack: draws column (pX, pZ) from its draw list (the actors of the column that still draw
+ * something themselves). 0: no list, draw the column actor as usual. */
+int C2TrackBatchRenderColumn(int pX, int pZ, br_actor* pColumn);
+
+/* Whether RenderTrack draws the blocks before the columns (default) or after them. */
+int C2TrackBatchBlocksFirst(void);
+
+/* BrActorAdd/Remove/Relink/Free: the column holding pActor has changed. */
+void C2TrackBatchActorChanged(br_actor* pActor);
+
 #endif

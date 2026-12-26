@@ -26,21 +26,10 @@
 #include "interface-graphics.h"
 #include "intrface.h"
 #include "network.h"
+#include "oppoproc.h"
 #include "platform.h"
 extern void C2_HOOK_FASTCALL LoadKeyMapping(void);
 extern void C2_HOOK_FASTCALL FUN_004b3ec0(void);
-extern int gUNK_0065bd80;
-extern int gUNK_0065bda0;
-extern int gUNK_0065bdc0;
-extern int gUNK_0065bde0;
-extern int gUNK_0065be00;
-extern int gUNK_0065be20;
-extern int gUNK_0065be40;
-extern int gUNK_0065be60;
-extern int gUNK_0065be80;
-extern int gUNK_0065bea0;
-extern int gUNK_0065bec0;
-extern int gUNK_0065bee0;
 extern float gUNK_0058a6e0;
 // GLOBAL: CARMA2_HW 0x006869e0
 extern int gBackup_key_mappings[4][77];
@@ -198,75 +187,75 @@ void C2_HOOK_FASTCALL DoOptions(void) {
             gUNK_006918cc = (tU8*)&gInterface_0065c780;
             gUNK_00691788 = -1;
             LoadFont(12);
-            gUNK_0065bd80 = GetCarSimplificationLevel();
-            if (gUNK_0065bd80 >= 2) {
-                gUNK_0065bd80--;
+            gDial_flic_options[0].selected = GetCarSimplificationLevel();
+            if (gDial_flic_options[0].selected >= 2) {
+                gDial_flic_options[0].selected--;
             }
             switch (GetCarTexturingLevel()) {
             case 0:
-                gUNK_0065bda0 = 2;
+                gDial_flic_options[1].selected = 2;
                 break;
             case 1:
-                gUNK_0065bda0 = 1;
+                gDial_flic_options[1].selected = 1;
                 break;
             case 2:
-                gUNK_0065bda0 = 0;
+                gDial_flic_options[1].selected = 0;
                 break;
             }
             switch (GetShadowLevel()) {
             case 0:
-                gUNK_0065bdc0 = 2;
+                gDial_flic_options[2].selected = 2;
                 break;
             case 1:
-                gUNK_0065bdc0 = 1;
+                gDial_flic_options[2].selected = 1;
                 break;
             default:
-                gUNK_0065bdc0 = 0;
+                gDial_flic_options[2].selected = 0;
                 break;
             }
             switch (GetWallTexturingLevel()) {
             case 0:
-                gUNK_0065bde0 = 2;
+                gDial_flic_options[3].selected = 2;
                 break;
             case 1:
-                gUNK_0065bde0 = 1;
+                gDial_flic_options[3].selected = 1;
                 break;
             case 2:
-                gUNK_0065bde0 = 0;
+                gDial_flic_options[3].selected = 0;
                 break;
             }
             switch (GetRoadTexturingLevel()) {
             case 0:
-                gUNK_0065be00 = 2;
+                gDial_flic_options[4].selected = 2;
                 break;
             case 1:
-                gUNK_0065be00 = 0;
+                gDial_flic_options[4].selected = 0;
                 break;
             }
             local_208.yon_value = GetYon();
-            gUNK_0065be20 = (int)((gUNK_0058a6e0 - local_208.yon_value) * gFloat_0058a6e4);
-            if (gUNK_0065be20 > 3) {
-                gUNK_0065be20 = 3;
+            gDial_flic_options[5].selected = (int)((gUNK_0058a6e0 - local_208.yon_value) * gFloat_0058a6e4);
+            if (gDial_flic_options[5].selected > 3) {
+                gDial_flic_options[5].selected = 3;
             }
             yon_factor = GetYonFactor();
             if (yon_factor < gFloat_0058a6e8) {
                 if (yon_factor < gFloat_0058a6ec) {
-                    gUNK_0065be40 = 2;
+                    gDial_flic_options[6].selected = 2;
                     if (yon_factor < gFloat_0058a6f0) {
-                        gUNK_0065be40 = 3;
+                        gDial_flic_options[6].selected = 3;
                     }
                 } else {
-                    gUNK_0065be40 = 1;
+                    gDial_flic_options[6].selected = 1;
                 }
             } else {
-                gUNK_0065be40 = 0;
+                gDial_flic_options[6].selected = 0;
             }
-            gUNK_0065be60 = !GetSkyTextureOn();
-            gUNK_0065be80 = !GetDepthCueingOn();
-            gUNK_0065bea0 = !GetAccessoryRendering();
-            gUNK_0065bec0 = !GetSmokeOn();
+            gDial_flic_options[7].selected = !GetSkyTextureOn();
+            gDial_flic_options[8].selected = !GetDepthCueingOn();
+            gDial_flic_options[9].selected = !GetAccessoryRendering();
+            gDial_flic_options[10].selected = !GetSmokeOn();
             i = GetSoundDetailLevel();
-            gUNK_0065bee0 = 2 - i;
+            gDial_flic_options[11].selected = 2 - i;
             if (DoInterfaceScreen(&gInterface_0065c780, 0, 0) == 0) {
                 FUN_004b3ec0();
             }
@@ -373,42 +362,6 @@ void C2_HOOK_FASTCALL BackupKeyMappings(void) {
         sizeof(gKey_mapping));
 }
 
-// GLOBAL: CARMA2_HW 0x0065bd80
-int gUNK_0065bd80;
-
-// GLOBAL: CARMA2_HW 0x0065bda0
-int gUNK_0065bda0;
-
-// GLOBAL: CARMA2_HW 0x0065bdc0
-int gUNK_0065bdc0;
-
-// GLOBAL: CARMA2_HW 0x0065bde0
-int gUNK_0065bde0;
-
-// GLOBAL: CARMA2_HW 0x0065be00
-int gUNK_0065be00;
-
-// GLOBAL: CARMA2_HW 0x0065be20
-int gUNK_0065be20;
-
-// GLOBAL: CARMA2_HW 0x0065be40
-int gUNK_0065be40;
-
-// GLOBAL: CARMA2_HW 0x0065be60
-int gUNK_0065be60;
-
-// GLOBAL: CARMA2_HW 0x0065be80
-int gUNK_0065be80;
-
-// GLOBAL: CARMA2_HW 0x0065bea0
-int gUNK_0065bea0;
-
-// GLOBAL: CARMA2_HW 0x0065bec0
-int gUNK_0065bec0;
-
-// GLOBAL: CARMA2_HW 0x0065bee0
-int gUNK_0065bee0;
-
 // GLOBAL: CARMA2_HW 0x0058a6f4
 float gUNK_0058a6f4 = 5.0f;
 
@@ -420,9 +373,9 @@ float gUNK_0058a6e0 = 35.0f;
 void C2_HOOK_FASTCALL FUN_004b3ec0(void) {
     int level;
 
-    SetCarSimplificationLevel(gUNK_0065bd80 >= 2 ? gUNK_0065bd80 + 1 : gUNK_0065bd80);
+    SetCarSimplificationLevel(gDial_flic_options[0].selected >= 2 ? gDial_flic_options[0].selected + 1 : gDial_flic_options[0].selected);
     level = -1;
-    switch (gUNK_0065bda0) {
+    switch (gDial_flic_options[1].selected) {
     case 0: level = 2; break;
     case 1: level = 1; break;
     case 2: level = 0; break;
@@ -431,7 +384,7 @@ void C2_HOOK_FASTCALL FUN_004b3ec0(void) {
         SetCarTexturingLevel(level);
     }
     level = -1;
-    switch (gUNK_0065bdc0) {
+    switch (gDial_flic_options[2].selected) {
     case 0: level = 3; break;
     case 1: level = 1; break;
     case 2: level = 0; break;
@@ -440,7 +393,7 @@ void C2_HOOK_FASTCALL FUN_004b3ec0(void) {
         SetShadowLevel(level);
     }
     level = -1;
-    switch (gUNK_0065bde0) {
+    switch (gDial_flic_options[3].selected) {
     case 0: level = 2; break;
     case 1: level = 1; break;
     case 2: level = 0; break;
@@ -449,15 +402,15 @@ void C2_HOOK_FASTCALL FUN_004b3ec0(void) {
         SetWallTexturingLevel(level);
     }
     level = -1;
-    switch (gUNK_0065be00) {
+    switch (gDial_flic_options[4].selected) {
     case 0: level = 1; break;
     case 2: level = 0; break;
     }
     if (level != -1) {
         SetRoadTexturingLevel(level);
     }
-    SetYon(gUNK_0058a6e0 - (float)gUNK_0065be20 * gUNK_0058a6f4);
-    switch (gUNK_0065be40) {
+    SetYon(gUNK_0058a6e0 - (float)gDial_flic_options[5].selected * gUNK_0058a6f4);
+    switch (gDial_flic_options[6].selected) {
     case 0:
         SetYonFactor(1.0f);
         break;
@@ -473,10 +426,10 @@ void C2_HOOK_FASTCALL FUN_004b3ec0(void) {
     default:
         break;
     }
-    SetSkyTextureOn(1 - gUNK_0065be60);
-    SetDepthCueingOn(1 - gUNK_0065be80);
-    SetAccessoryRendering(1 - gUNK_0065bea0);
-    SetSmokeOn(1 - gUNK_0065bec0);
-    SetSoundDetailLevel(2 - gUNK_0065bee0);
+    SetSkyTextureOn(1 - gDial_flic_options[7].selected);
+    SetDepthCueingOn(1 - gDial_flic_options[8].selected);
+    SetAccessoryRendering(1 - gDial_flic_options[9].selected);
+    SetSmokeOn(1 - gDial_flic_options[10].selected);
+    SetSoundDetailLevel(2 - gDial_flic_options[11].selected);
     SaveOptions();
 }

@@ -135,11 +135,18 @@ float gFloat_sine_table[91] = {
 };
 
 
+#ifdef __vita__
+/* port: the drawing core uses these functions while the game moves the cars */
+#define MATTMP_LOCALS br_matrix34 mattmp1__trig, mattmp2__trig;
+#else
+#define MATTMP_LOCALS
+
 // GLOBAL: CARMA2_HW 0x006ab980
 br_matrix34 mattmp1__trig;
 
 // GLOBAL: CARMA2_HW 0x006ab9b0
 br_matrix34 mattmp2__trig;
+#endif
 
 // GLOBAL: CARMA2_HW 0x006ab950
 br_matrix23 mat23tmp1;
@@ -504,7 +511,7 @@ void C2_HOOK_FASTCALL DRMatrix34Rotate(br_matrix34* mat, br_angle r, br_vector3*
 
 // FUNCTION: CARMA2_HW 0x00512620
 void C2_HOOK_FASTCALL DRMatrix34PreRotateX(br_matrix34* mat, br_angle rx) {
-
+    MATTMP_LOCALS
     DRMatrix34RotateX(&mattmp2__trig, rx);
     BrMatrix34Mul(&mattmp1__trig, &mattmp2__trig, mat);
     BrMatrix34Copy(mat, &mattmp1__trig);
@@ -512,7 +519,7 @@ void C2_HOOK_FASTCALL DRMatrix34PreRotateX(br_matrix34* mat, br_angle rx) {
 
 // FUNCTION: CARMA2_HW 0x005127b0
 void C2_HOOK_FASTCALL DRMatrix34PostRotateX(br_matrix34* mat, br_angle rx) {
-
+    MATTMP_LOCALS
     DRMatrix34RotateX(&mattmp2__trig, rx);
     BrMatrix34Mul(&mattmp1__trig, mat, &mattmp2__trig);
     BrMatrix34Copy(mat, &mattmp1__trig);
@@ -520,7 +527,7 @@ void C2_HOOK_FASTCALL DRMatrix34PostRotateX(br_matrix34* mat, br_angle rx) {
 
 // FUNCTION: CARMA2_HW 0x00512940
 void C2_HOOK_FASTCALL DRMatrix34PreRotateY(br_matrix34* mat, br_angle ry) {
-
+    MATTMP_LOCALS
     DRMatrix34RotateY(&mattmp2__trig, ry);
     BrMatrix34Mul(&mattmp1__trig, &mattmp2__trig, mat);
     BrMatrix34Copy(mat, &mattmp1__trig);
@@ -528,7 +535,7 @@ void C2_HOOK_FASTCALL DRMatrix34PreRotateY(br_matrix34* mat, br_angle ry) {
 
 // FUNCTION: CARMA2_HW 0x00512ad0
 void C2_HOOK_FASTCALL DRMatrix34PostRotateY(br_matrix34* mat, br_angle ry) {
-
+    MATTMP_LOCALS
     DRMatrix34RotateY(&mattmp2__trig, ry);
     BrMatrix34Mul(&mattmp1__trig, mat, &mattmp2__trig);
     BrMatrix34Copy(mat, &mattmp1__trig);
@@ -536,7 +543,7 @@ void C2_HOOK_FASTCALL DRMatrix34PostRotateY(br_matrix34* mat, br_angle ry) {
 
 // FUNCTION: CARMA2_HW 0x00512c60
 void C2_HOOK_FASTCALL DRMatrix34PreRotateZ(br_matrix34* mat, br_angle rz) {
-
+    MATTMP_LOCALS
     DRMatrix34RotateZ(&mattmp2__trig, rz);
     BrMatrix34Mul(&mattmp1__trig, &mattmp2__trig, mat);
     BrMatrix34Copy(mat, &mattmp1__trig);
@@ -544,7 +551,7 @@ void C2_HOOK_FASTCALL DRMatrix34PreRotateZ(br_matrix34* mat, br_angle rz) {
 
 // FUNCTION: CARMA2_HW 0x00512df0
 void C2_HOOK_FASTCALL DRMatrix34PostRotateZ(br_matrix34* mat, br_angle rz) {
-
+    MATTMP_LOCALS
     DRMatrix34RotateZ(&mattmp2__trig, rz);
     BrMatrix34Mul(&mattmp1__trig, mat, &mattmp2__trig);
     BrMatrix34Copy(mat, &mattmp1__trig);
@@ -552,7 +559,7 @@ void C2_HOOK_FASTCALL DRMatrix34PostRotateZ(br_matrix34* mat, br_angle rz) {
 
 // FUNCTION: CARMA2_HW 0x00512f80
 void C2_HOOK_FASTCALL DRMatrix34PreRotate(br_matrix34* mat, br_angle r, br_vector3* axis) {
-
+    MATTMP_LOCALS
     DRMatrix34Rotate(&mattmp2__trig, r, axis);
     BrMatrix34Mul(&mattmp1__trig, &mattmp2__trig, mat);
     BrMatrix34Copy(mat, &mattmp1__trig);
@@ -560,7 +567,7 @@ void C2_HOOK_FASTCALL DRMatrix34PreRotate(br_matrix34* mat, br_angle r, br_vecto
 
 // FUNCTION: CARMA2_HW 0x00512fd0
 void C2_HOOK_FASTCALL DRMatrix34PostRotate(br_matrix34* mat, br_angle r, br_vector3* axis) {
-
+    MATTMP_LOCALS
     DRMatrix34Rotate(&mattmp2__trig, r, axis);
     BrMatrix34Mul(&mattmp1__trig, mat, &mattmp2__trig);
     BrMatrix34Copy(mat, &mattmp1__trig);

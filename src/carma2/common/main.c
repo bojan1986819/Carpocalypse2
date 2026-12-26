@@ -52,6 +52,9 @@
 #include "graphics2.h"
 
 #include <string.h>
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+extern void C2VitaSlowStep(const char* pName);
+#endif
 // FUNCTION: CARMA2_HW 0x00492050
 void C2_HOOK_FASTCALL ServiceTheGame(int pRacing) {
 
@@ -59,11 +62,20 @@ void C2_HOOK_FASTCALL ServiceTheGame(int pRacing) {
     if (!pRacing) {
         CyclePollKeys();
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        C2VitaSlowStep(NULL); /* also called late in the frame: the mark before it is no guide */
+#endif
     PollKeys();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        C2VitaSlowStep("PollKeys");
+#endif
     rand();
     if (PDServiceSystem(gFrame_period)) {
         QuitGame();
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        C2VitaSlowStep("PDServiceSystem");
+#endif
     if (!pRacing) {
         CheckSystemKeys(0);
     }
@@ -83,6 +95,10 @@ void C2_HOOK_FASTCALL ServiceGameInRace(void) {
 }
 // FUNCTION: CARMA2_HW 0x00491f70
 C2_NORETURN void C2_HOOK_FASTCALL QuitGame(void) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    extern void C2VitaWaitRenderJobs(void);
+    C2VitaWaitRenderJobs();
+#endif
     SaveOptions();
     if (gSave_game_out_of_sync) {
         DoSaveGame();

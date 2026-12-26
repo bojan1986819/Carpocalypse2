@@ -23,6 +23,7 @@ static br_pixelmap *gBack_screen = &screen, *gDepth_buffer = &depth;
 static unsigned availability_checks, allocations, begins, ends;
 static int legacy;
 
+void C2VitaLog(const char* fmt, ...) { (void)fmt; }
 void BrFailure(const char* fmt, ...) { va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap); abort(); }
 void BrMatrix23Identity(br_matrix23* m) { memset(m, 0, sizeof(*m)); m->m[0][0] = m->m[1][1] = 1; }
 void BrMatrix23Scale(br_matrix23* m, float x, float y) { BrMatrix23Identity(m); m->m[0][0] = x; m->m[1][1] = y; }
@@ -188,6 +189,7 @@ static void Pass(int old, const char* text, int just, int immediate) {
     }
     assert(!gString_root_actor->children && !gString_root_actor->parent);
     assert(!C2VitaTextSceneIsOpen());
+    C2VitaGlyphFrameEnd();
     assert(screen.origin_x == 320 && screen.origin_y == 240 && screen.width == 640 && screen.height == 480);
 }
 
@@ -232,6 +234,27 @@ int main(void) {
         }
         Compare();
     }
+    /* Cross-string merging must preserve painter order, even at identical
+     * positions. An explicit flush models the software-text barrier. */
+    for (unsigned barrier = 0; barrier < 2; ++barrier) {
+        legacy = 1; count = rendered_models = 0;
+        LegacyPolyFontText("AAA", 20, 30, 0, eJust_left, 1);
+        LegacyPolyFontText("ABA", 20, 30, 0, eJust_left, 1);
+        LegacyPolyFontText("AAA", 20, 30, 0, eJust_left, 1);
+        expected_count = count; memcpy(expected, actual, count * sizeof(sample));
+        legacy = 0; count = rendered_models = 0;
+        C2VitaGlyphFrameEnd();
+        C2VitaTextBatchBegin();
+        PolyFontText("AAA", 20, 30, 0, eJust_left, 1);
+        if (barrier) C2VitaTextBatchFlush();
+        PolyFontText("ABA", 20, 30, 0, eJust_left, 1);
+        PolyFontText("AAA", 20, 30, 0, eJust_left, 1);
+        C2VitaTextBatchEnd(); Compare();
+#ifdef C2_HUD_BATCH_TEST
+        assert(rendered_models == (barrier ? 2u : 1u));
+#endif
+        C2VitaGlyphFrameEnd();
+    }
     /* Unavailable font follows the production availability path. */
     gPoly_fonts[0].available = 0; unsigned checks = availability_checks;
     PolyFontText("ABC", 0, 0, 0, eJust_left, 1); assert(availability_checks == checks + 1);
@@ -258,5 +281,5 @@ int main(void) {
     Pass(0, long_text, eJust_left, 1); unsigned warm = allocations;
     for (unsigned i = 0; i < 20; ++i) Pass(0, long_text, eJust_left, 1);
     assert(allocations == warm && begins == ends);
-    puts("PASS production legacy/batch triangles: both passes, three colours/justifications, blanks, CR, page changes, 700 glyphs, 80-entry material eviction, availability, scene lifetime, token snapshots, stable pooled allocations (ASan/UBSan)");
+    puts("PASS production legacy/batch triangles: both passes, three colours/justifications, blanks, CR, page changes, 700 glyphs, 80-entry material eviction, availability, scene lifetime, token snapshots, stable pooled allocations, cross-string painter order/barriers");
 }

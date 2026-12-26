@@ -298,7 +298,7 @@ int C2_HOOK_FASTCALL Graphics_Infunc(tFrontend_spec* pFrontend) {
     /* Vita: sound detail stays at full (every sample is preloaded); its group becomes the frame
      * rate choice. 0x404 = literal item text, sized by FuckWithWidths. */
     {
-        static const char* const labels[4] = { "FRAME RATE", "30 FPS", "60 FPS", "UNLIMITED" };
+        static const char* const labels[4] = { "FRAME RATE", "30 FPS", "60 FPS", "" };
         /* SCENERY CUTOFF (items 8..11): draw distances 120 / 100 / 80 / 35 (retail maximum) */
         static const char* const yon_labels[4] = { "120", "100", "80", "35" };
         int i;
@@ -308,6 +308,9 @@ int C2_HOOK_FASTCALL Graphics_Infunc(tFrontend_spec* pFrontend) {
             pFrontend->items[8 + i].stringId = 0x404;
             strcpy(pFrontend->items[8 + i].text, yon_labels[i]);
         }
+        /* no third choice: without vsync the console froze above 60 fps */
+        pFrontend->items[24].visible = 0;
+        pFrontend->items[24].enabled = kFrontendItemEnabled_default;
         FuckWithWidths(pFrontend);
     }
 #endif
@@ -396,7 +399,7 @@ void C2_HOOK_FASTCALL SetGraphicsSettingsData(tFrontend_spec* pFrontend) {
     {
         extern void C2VitaSetFrameMode(int mode);
         int item = WhichItemIsSelectedIn(pFrontend, 5);
-        if (item >= 22 && item <= 24) {
+        if (item >= 22 && item <= 23) {
             C2VitaSetFrameMode(item - 22);
         }
     }

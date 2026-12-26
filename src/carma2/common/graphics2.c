@@ -12,6 +12,9 @@
 #include "platform.h"
 #include "carpocalypse2_types.h"
 #include "carpocalypse2_macros.h"
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../platform/sdl3/vita_modeljobs.h"
+#endif
 extern void C2_HOOK_FASTCALL FadePaletteUp(void);
 extern void C2_HOOK_FASTCALL SetTintedPolySize(int pIndex, int pX, int pY, int pW, int pH);
 extern void C2_HOOK_FASTCALL TurnTintedPolyOn(int pIndex);
@@ -144,6 +147,9 @@ void C2_HOOK_FASTCALL DRSetPalette2(br_pixelmap* pThe_palette, int pSet_current_
 void C2_HOOK_FASTCALL SetFadedPalette(unsigned int pDegree) {
     int j;
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_TRANSITION);
+#endif
     memcpy(gScratch_pixels, gCurrent_palette->pixels, 4 * 256);
     for (j = 0; j < 4 * 256; j += 4) {
         DarkenPaletteByte((tU8*)gScratch_pixels + j, pDegree);

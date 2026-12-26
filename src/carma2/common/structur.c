@@ -278,6 +278,16 @@ C2_MATCHING_INLINE void C2_HOOK_FASTCALL DoGame(void) {
         return;
     }
     PrintMemoryDump(0, "BEFORE START RACE SCREEN");
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if ((getenv("C2_TEST_BENCH") != NULL || getenv("C2_TEST_DRIVE") != NULL) && gNet_mode == eNet_mode_none) {
+        const char* seed = getenv("C2_TEST_BENCH_SEED");
+        extern void C2BenchClockStart(void);
+        if (getenv("C2_TEST_DRIVE") != NULL) {
+            C2BenchClockStart(); /* the driving benchmark: everything of the race on the same clock */
+        }
+        srand(seed != NULL ? (unsigned)atoi(seed) : 1234u);
+    }
+#endif
     LoadRaceInfo(gProgram_state.current_race_index, &gCurrent_race);
     SelectOpponents(&gCurrent_race);
     if (gNet_mode == eNet_mode_none) {
@@ -288,6 +298,14 @@ C2_MATCHING_INLINE void C2_HOOK_FASTCALL DoGame(void) {
         FillInRaceInfo(&gCurrent_race);
         DisposeRaceInfo(&gCurrent_race);
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (getenv("C2_TEST_BENCH") != NULL && gNet_mode == eNet_mode_none) {
+        extern void C2VitaLog(const char* format, ...);
+        for (i = 0; i < gCurrent_race.number_of_racers; i++) {
+            C2VitaLog("BENCH lineup slot=%d opponent=%d\n", i, gCurrent_race.opponent_list[i].index);
+        }
+    }
+#endif
     PrintMemoryDump(0, "AFTER START RACE SCREEN");
     if (gNet_mode != eNet_mode_none) {
         if ((gCurrent_net_game->options.car_choice == eNet_car_novelty || gCurrent_net_game->options.car_choice == eNet_car_all)
@@ -296,6 +314,16 @@ C2_MATCHING_INLINE void C2_HOOK_FASTCALL DoGame(void) {
         }
     }
     PrintMemoryDump(0, "AFTER LOADING OPPONENTS IN");
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if ((getenv("C2_TEST_BENCH") != NULL || getenv("C2_TEST_DRIVE") != NULL) && gNet_mode == eNet_mode_none) {
+        const char* seed = getenv("C2_TEST_BENCH_SEED");
+        extern void C2BenchClockStart(void);
+        if (getenv("C2_TEST_DRIVE") != NULL) {
+            C2BenchClockStart(); /* the driving benchmark: everything of the race on the same clock */
+        }
+        srand(seed != NULL ? (unsigned)atoi(seed) : 1234u);
+    }
+#endif
     InitRace();
     if (gNet_mode != gNet_mode_of_last_game) {
         gProgram_state.prog_status = eProg_idling;
@@ -863,6 +891,10 @@ void C2_HOOK_FASTCALL JumpTheStart(void) {
 
 // FUNCTION: CARMA2_HW 0x00504230
 void C2_HOOK_FASTCALL GoingToInterfaceFromRace(void) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    extern void C2VitaWaitRenderJobs(void);
+    C2VitaWaitRenderJobs();
+#endif
 
     gInterface_within_race_mode = 1;
     gHud_tinted1_visible = !!TintedPolyIsOn(gHud_tinted1);
@@ -877,6 +909,10 @@ void C2_HOOK_FASTCALL GoingToInterfaceFromRace(void) {
 
 // FUNCTION: CARMA2_HW 0x005042a0
 void C2_HOOK_FASTCALL GoingBackToRaceFromInterface(void) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    extern void C2VitaWaitRenderJobs(void);
+    C2VitaWaitRenderJobs();
+#endif
 
     gInterface_within_race_mode = 0;
     if (gHud_tinted1_visible) {

@@ -17,6 +17,9 @@
 #include "carpocalypse2_macros.h"
 #include "brucetrk.h"
 #include "trackbatch.h"
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "sdl3/vita_perf.h"
+#endif
 #include "carpocalypse2_types.h"
 // GLOBAL: CARMA2_HW 0x00655e60
 extern br_scalar gYon_factor;
@@ -800,6 +803,9 @@ void C2_HOOK_FASTCALL RenderTrack(br_actor* pWorld, tTrack_spec* pTrack_spec, br
     tU8 z;
 //    br_actor* result;
 
+#ifdef __vita__
+    C2VitaPhasePush(C2VP_COLUMNS);
+#endif
     camera = (br_camera*)pCamera->type_data;
     if (pTrack_spec->columns == NULL) {
         BrZbSceneRenderAdd(pWorld);
@@ -880,6 +886,22 @@ void C2_HOOK_FASTCALL RenderTrack(br_actor* pWorld, tTrack_spec* pTrack_spec, br
         if (pTrack_spec->ncolumns_z - 1 > max_z) {
             max_z++;
         }
+        if (gRender_alternative_track_actors) {
+            /* port: before the columns, so that a changed object draws itself this frame */
+            C2TrackBatchCheck(min_x, max_x, min_z, max_z);
+            /* The merged blocks hold only opaque, depth-tested faces, so they can be drawn before the
+             * columns: with model jobs the second core then gets its largest job at once instead of
+             * after the column walk. C2_TEST_OFF bit 2 draws them after the columns as before. */
+            if (C2TrackBatchBlocksFirst()) {
+#ifdef __vita__
+                C2VitaSect(4);
+#endif
+                C2TrackBatchRender(min_x, max_x, min_z, max_z);
+#ifdef __vita__
+                C2VitaSect(3);
+#endif
+            }
+        }
         if ((float)fabs(pCamera_to_world->m[2][0]) <= (float)fabs(pCamera_to_world->m[2][2])) {
             for (z = min_z; z <= max_z; z++) {
                 for (x = min_x; x <= max_x; x++) {
@@ -888,7 +910,9 @@ void C2_HOOK_FASTCALL RenderTrack(br_actor* pWorld, tTrack_spec* pTrack_spec, br
                     br_actor* a = pTrack_spec->columns[idx_z][idx_x].actor_0x0;
                     if (a != NULL) {
                         if (gRender_alternative_track_actors) {
-                            BrZbsSceneRenderAdd(a);
+                            if (!C2TrackBatchRenderColumn(idx_x, idx_z, a)) {
+                                BrZbsSceneRenderAdd(a);
+                            }
                         } else {
                             BrZbsSceneRenderAdd(pTrack_spec->columns[idx_z][idx_x].actor_0x4);
                         }
@@ -903,7 +927,9 @@ void C2_HOOK_FASTCALL RenderTrack(br_actor* pWorld, tTrack_spec* pTrack_spec, br
                     br_actor* a = pTrack_spec->columns[idx_z][idx_x].actor_0x0;
                     if (a != NULL) {
                         if (gRender_alternative_track_actors) {
-                            BrZbsSceneRenderAdd(a);
+                            if (!C2TrackBatchRenderColumn(idx_x, idx_z, a)) {
+                                BrZbsSceneRenderAdd(a);
+                            }
                         } else {
                             BrZbsSceneRenderAdd(pTrack_spec->columns[idx_z][idx_x].actor_0x4);
                         }
@@ -911,11 +937,17 @@ void C2_HOOK_FASTCALL RenderTrack(br_actor* pWorld, tTrack_spec* pTrack_spec, br
                 }
             }
         }
-        if (gRender_alternative_track_actors) {
+        if (gRender_alternative_track_actors && !C2TrackBatchBlocksFirst()) {
             /* port: the merged fixed track geometry of the visible columns (trackbatch.c) */
+#ifdef __vita__
+            C2VitaSect(4);
+#endif
             C2TrackBatchRender(min_x, max_x, min_z, max_z);
         }
     }
+#ifdef __vita__
+    C2VitaPhasePop();
+#endif
 #endif
 }
 // AssertNoncars

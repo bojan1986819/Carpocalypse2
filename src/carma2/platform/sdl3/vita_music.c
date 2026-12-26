@@ -37,7 +37,10 @@ static int MusicReadChunk(void) {
 }
 
 static int SDLCALL MusicWorker(void* unused) {
+    extern void C2VitaBackgroundThread(void);
     (void)unused;
+    C2VitaBackgroundThread();
+    { extern void C2VitaWatchThread(const char*); C2VitaWatchThread("music"); }
     while (!SDL_GetAtomicInt(&music.stop)) {
         int queued = SDL_GetAudioStreamQueued(music.stream);
         if (queued < 0) {

@@ -245,6 +245,7 @@ void C2_HOOK_FASTCALL AllocateAndInitDrones(void) {
         node = &gDrone_path_nodes[i];
         if (node->type >= 0) {
             InitDroneSpec(&gDrone_specs[drone_i], i);
+            gDrone_specs[drone_i].id = drone_i;
             drone_i += 1;
         }
     }
@@ -519,7 +520,7 @@ int C2_HOOK_FASTCALL CheckDroneInSensiblePlaceBeforeStartingToProcessTheCuntingT
 
     pDrone->last_collide_check = gTime_stamp_for_this_munging;
     BrActorToBounds(&bnds, pDrone->actor);
-    bnds.min.v[1] -= .001f;
+    bnds.min.v[1] += .001f;
     if (pDrone->field_0x46) {
         original_shape = pDrone->collision_info.shape;
     }
@@ -826,7 +827,7 @@ void C2_HOOK_FASTCALL DoDroneFunkyGroovyThings(tDrone_spec *pDrone) {
                 } else {
                     angle = 0.f;
                 }
-                if (groove->spinny.reverse) {
+                if (!groove->spinny.reverse) {
                     angle = -angle;
                 }
                 switch (groove->spinny.axis) {
@@ -1161,7 +1162,7 @@ void C2_HOOK_FASTCALL UpdateEditModels(void) {
         InitialiseEditModelsEtc();
     }
     if (gSelected_drone_path_index >= 0) {
-        if (gTime_stamp_for_this_munging % 700 <= 700) {
+        if (gTime_stamp_for_this_munging % 1000 <= 700) {
             gDrone_specs[gSelected_drone_path_index].actor->render_style = BR_RSTYLE_FACES;
         } else {
             gDrone_specs[gSelected_drone_path_index].actor->render_style = BR_RSTYLE_BOUNDING_FACES;
@@ -1184,7 +1185,9 @@ void C2_HOOK_FASTCALL DoDroneDistanceChecks(tDrone_spec* pDrone) {
 #endif
         pDrone->field_0x45 = process_drone;
         if (!process_drone) {
-            if (!(pDrone->form->flags & 0x4)) {
+            if (pDrone->form->flags & 0x4) {
+                process_drone = 1;
+            } else {
                 process_drone = gDrone_form_within_processing_distance_functions[pDrone->form->type](&pDrone->actor->t.t.translate.t);
             }
         }
@@ -1389,17 +1392,180 @@ static int C2_HOOK_FASTCALL AdvanceDroneSection(tDrone_spec* pDrone) {
 // FUNCTION: CARMA2_HW 0x0044dac0
 static void C2_HOOK_FASTCALL CalculateDrivingInfo(tDrone_spec* pDrone) {
     tDrone_form* form;
+    float gap;
+    float min_gap;
+    float slope;
+    float len_a_sq;
+    float len_b_sq;
+    float len_a;
+    float len_b;
+    float len_c;
+    float sin_turn;
+    float cos_turn;
+    float len;
+    float half_tan;
+    float q;
+    float max_offset;
+    float cos_angle;
+    float x;
+    float z;
+    int left_turn;
+    br_angle tilt;
+    br_vector3 a;
+    br_vector3 b;
+    br_vector3 n;
+    br_vector3 axis;
+    br_vector3 ta;
+    br_vector3 tb;
+    br_matrix34* to_flat;
 
     form = pDrone->form;
+    if (form->type == 1) {
+        min_gap = 0.1f;
+        gap = 3.0f;
+    } else {
+        min_gap = 0.02f;
+        gap = 0.5f;
+    }
     pDrone->field_0xe0 = 0.f;
     pDrone->field_0x74 = 0.f;
-    if (pDrone->field_0x14 == 0 || (form->flags & 1) == 0) {
-        pDrone->field_0x68 = 400.f;
-        pDrone->field_0x6c = 0;
-    } else {
-        /* TODO: arc radius through (previous node, centre node, next node) */
-        pDrone->field_0x68 = 400.f;
-        pDrone->field_0x6c = 0;
+    pDrone->field_0x68 = 1000.f;
+    pDrone->corner_offset = 0.f;
+    if (pDrone->field_0x14 != 0 && (form->flags & 1) != 0) {
+        /* arc in the plane of (previous node, corner node, next node), tangent to both sections */
+        BrVector3Sub(&a, &gDrone_path_nodes[pDrone->field_0xa_pathnode_id].position, &gDrone_path_nodes[pDrone->field_0xc].position);
+        BrVector3Sub(&b, &gDrone_path_nodes[pDrone->field_0xe].position, &gDrone_path_nodes[pDrone->field_0xc].position);
+        BrVector3Cross(&n, &b, &a);
+        if (n.v[1] < 0.f) {
+            BrVector3Negate(&n, &n);
+        }
+        len = (float)sqrt(n.v[0] * n.v[0] + n.v[1] * n.v[1] + n.v[2] * n.v[2]);
+        if (len > 2.384185791015625e-07f) {
+            BrVector3Scale(&n, &n, 1.f / len);
+        } else {
+            BrVector3Set(&n, 1.f, 0.f, 0.f);
+        }
+        axis.v[0] = -n.v[2];
+        axis.v[1] = 0.f;
+        axis.v[2] = n.v[0];
+        len = (float)sqrt(axis.v[0] * axis.v[0] + axis.v[2] * axis.v[2]);
+        if (len > 2.384185791015625e-07f) {
+            axis.v[0] = axis.v[0] / len;
+            axis.v[2] = axis.v[2] / len;
+        } else {
+            BrVector3Set(&axis, 1.f, 0.f, 0.f);
+        }
+        cos_angle = n.v[1] > 1.f ? 1.f : n.v[1];
+        tilt = (br_angle)(int)(acos(cos_angle) * 10430.378350470453);
+        slope = (float)(tilt * 9.587379924285257e-05);
+        if (form->type != 1 && form->type != 3) {
+            q = slope;
+            if (q > 3.141592653589793) {
+                q = 0.f;
+            }
+            if (q > 1.5707963267948966) {
+                q = (float)(3.141592653589793 - q);
+            }
+            gap = (float)(1.0 - q * 0.6366197723675814) * (gap - min_gap) + min_gap;
+        }
+        to_flat = (br_matrix34*)&pDrone->field_0x78;
+        BrMatrix34Rotate(to_flat, tilt, &axis);
+        BrMatrix34LPInverse(&pDrone->corner_matrix, to_flat);
+        BrMatrix34ApplyV(&ta, &a, to_flat);
+        BrMatrix34ApplyV(&tb, &b, to_flat);
+        len_a_sq = ta.v[0] * ta.v[0] + ta.v[2] * ta.v[2];
+        len_b_sq = tb.v[0] * tb.v[0] + tb.v[2] * tb.v[2];
+        if (len_a_sq != 0.f && len_b_sq != 0.f) {
+            cos_turn = ta.v[0] * tb.v[0] + ta.v[2] * tb.v[2];
+            sin_turn = tb.v[0] * ta.v[2] - ta.v[0] * tb.v[2];
+            len = (float)sqrt(cos_turn * cos_turn + sin_turn * sin_turn);
+            if (len > 2.384185791015625e-07f) {
+                cos_turn = cos_turn / len;
+                sin_turn = sin_turn / len;
+            } else {
+                cos_turn = 1.f;
+                sin_turn = 0.f;
+            }
+            if (sin_turn > 0.f) {
+                left_turn = 1;
+            } else {
+                left_turn = 0;
+                sin_turn = -sin_turn;
+            }
+            if (sin_turn >= 0.04f) {
+                half_tan = sin_turn / (cos_turn + 1.f);
+                q = (cos_turn * gap + gap) / sin_turn;
+                pDrone->corner_offset = (float)sqrt((half_tan * half_tan * gap + 2.f * q * half_tan - gap) * gap)
+                    + half_tan * gap + q;
+                max_offset = pDrone->corner_offset * pDrone->corner_offset * 9.f;
+                if (max_offset > len_a_sq) {
+                    pDrone->corner_offset = (float)sqrt(len_a_sq) * 0.33333334f;
+                }
+                max_offset = pDrone->corner_offset * pDrone->corner_offset * 9.f;
+                if (max_offset > len_b_sq) {
+                    pDrone->corner_offset = (float)sqrt(len_b_sq) * 0.33333334f;
+                }
+                pDrone->field_0x68 = half_tan * pDrone->corner_offset;
+                if (left_turn) {
+                    pDrone->field_0x54 = tb.v[0] * pDrone->corner_offset - tb.v[2] * pDrone->field_0x68;
+                    pDrone->field_0x58 = tb.v[0] * pDrone->field_0x68 + tb.v[2] * pDrone->corner_offset;
+                } else {
+                    pDrone->field_0x54 = tb.v[0] * pDrone->corner_offset + tb.v[2] * pDrone->field_0x68;
+                    pDrone->field_0x58 = tb.v[2] * pDrone->corner_offset - tb.v[0] * pDrone->field_0x68;
+                }
+                len_b = (float)sqrt(len_b_sq);
+                pDrone->field_0x54 = pDrone->field_0x54 / len_b;
+                pDrone->field_0x58 = pDrone->field_0x58 / len_b;
+                pDrone->left_turn = (tU8)left_turn;
+                len_c = (float)sqrt(pDrone->field_0x54 * pDrone->field_0x54 + pDrone->field_0x58 * pDrone->field_0x58);
+                pDrone->field_0xe8 = len_c * (1.f - (float)sin(slope) * -7.f);
+                pDrone->h_radius = pDrone->field_0xe8;
+
+                /* start and end angle of the arc as seen from its centre */
+                len_a = (float)sqrt(len_a_sq);
+                if (len_a > 2.384185791015625e-07f) {
+                    x = ta.v[0] / len_a;
+                    z = ta.v[2] / len_a;
+                } else {
+                    x = 1.f;
+                    z = 0.f;
+                }
+                x = x * pDrone->corner_offset - pDrone->field_0x54;
+                z = z * pDrone->corner_offset - pDrone->field_0x58;
+                cos_angle = x / pDrone->field_0x68;
+                cos_angle = cos_angle < -1.f ? -1.f : cos_angle > 1.f ? 1.f : cos_angle;
+                pDrone->field_0x5c = (float)acos(cos_angle);
+                if (z < 0.f) {
+                    pDrone->field_0x5c = (float)(6.283185307179586 - pDrone->field_0x5c);
+                }
+                if (len_b > 2.384185791015625e-07f) {
+                    x = tb.v[0] / len_b;
+                    z = tb.v[2] / len_b;
+                } else {
+                    x = 1.f;
+                    z = 0.f;
+                }
+                x = x * pDrone->corner_offset - pDrone->field_0x54;
+                z = z * pDrone->corner_offset - pDrone->field_0x58;
+                cos_angle = x / pDrone->field_0x68;
+                cos_angle = cos_angle < -1.f ? -1.f : cos_angle > 1.f ? 1.f : cos_angle;
+                pDrone->field_0x64 = (float)acos(cos_angle);
+                if (z < 0.f) {
+                    pDrone->field_0x64 = (float)(6.283185307179586 - pDrone->field_0x64);
+                }
+                if (left_turn) {
+                    while (pDrone->field_0x64 < pDrone->field_0x5c) {
+                        pDrone->field_0x64 = (float)(pDrone->field_0x64 + 6.283185307179586);
+                    }
+                } else {
+                    while (pDrone->field_0x64 > pDrone->field_0x5c) {
+                        pDrone->field_0x5c = (float)(pDrone->field_0x5c + 6.283185307179586);
+                    }
+                }
+                pDrone->field_0xdc = 1;
+                pDrone->field_0x60 = pDrone->field_0x5c;
+            }
+        }
     }
 
     if (form->speed >= 0.f) {

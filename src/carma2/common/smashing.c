@@ -33,7 +33,7 @@
 
 extern const br_scalar gFloat_0058aec0;
 extern int gCount_shrapnel_shower_calls;
-extern int gUnknown_006b9c60[100];
+extern tSmashable_item_spec* gSmashable_track_indexable_triggers[100];
 
 // GLOBAL: CARMA2_HW 0x0058aec4
 const br_scalar gFloat_0058aec4 = 2.384185791015625e-7f;
@@ -437,6 +437,11 @@ void C2_HOOK_FASTCALL FUN_00497860(tNet_message* pMessage, void* pSender_address
 found_player:
         player = &gNet_players[i];
         message_id = pMessage->header.field_0x4;
+#ifndef CARPOCALYPSE2_MATCHING
+        if (player->ID == message_id && (player->car == NULL || player->car->collision_info == NULL)) {
+            return;
+        }
+#endif
         *(volatile tPlayer_ID*)&player->field_0xd0 = message_id;
         if (player->ID == message_id) {
             player->car->collision_info->field_0x49c += 0x28;
@@ -934,6 +939,12 @@ void C2_HOOK_FASTCALL FUN_004edbe0(undefined4 param_1, int* param_2, int* param_
   tBounds local_bounds;
   tFace_ref face_list[400];
 
+#ifndef CARPOCALYPSE2_MATCHING
+  /* Read before the first write when an effect has no direction of its own. */
+  local_7e08 = 0.0f;
+  local_7e04 = 0.0f;
+  local_7e00 = 0.0f;
+#endif
   iVar6 = GetTotalTime();
   local_7de8 = 0;
   puVar14 = (undefined2 *)param_3[1];
@@ -944,9 +955,9 @@ void C2_HOOK_FASTCALL FUN_004edbe0(undefined4 param_1, int* param_2, int* param_
       }
       else {
         BrMatrix34ApplyP(&local_bounds.original_bounds.min, (br_vector3 *)(puVar14 + 0x16),
-                         (br_matrix34 *)((tU8 *)(uintptr_t)param_1 + 0x8c));
+                         (br_matrix34 *)((tU8 *)param_2 + 0x8c));
         BrMatrix34ApplyP(&local_bounds.original_bounds.max, (br_vector3 *)(puVar14 + 0x1c),
-                         (br_matrix34 *)((tU8 *)(uintptr_t)param_1 + 0x8c));
+                         (br_matrix34 *)((tU8 *)param_2 + 0x8c));
         pfVar10 = (float *)&local_bounds.original_bounds.max;
         iVar9 = 3;
         do {
@@ -985,11 +996,11 @@ void C2_HOOK_FASTCALL FUN_004edbe0(undefined4 param_1, int* param_2, int* param_
             iVar9 = *(int *)(puVar14 + 0x14);
             if ((iVar9 == 0) || (iVar9 == 1)) {
 LAB_004edd98:
-              local_7df8 = ((float)piVar15[-0x11] + (float)piVar15[-0xe] + (float)piVar15[-0xb]) *
+              local_7df8 = (((float*)piVar15)[-0x11] + ((float*)piVar15)[-0xe] + ((float*)piVar15)[-0xb]) *
                            gFloat_0058af38;
-              local_7df4 = ((float)piVar15[-0x10] + (float)piVar15[-0xd] + (float)piVar15[-10]) *
+              local_7df4 = (((float*)piVar15)[-0x10] + ((float*)piVar15)[-0xd] + ((float*)piVar15)[-10]) *
                            gFloat_0058af38;
-              local_7df0 = ((float)piVar15[-0xf] + (float)piVar15[-9] + (float)piVar15[-0xc]) *
+              local_7df0 = (((float*)piVar15)[-0xf] + ((float*)piVar15)[-9] + ((float*)piVar15)[-0xc]) *
                            gFloat_0058af38;
               iVar9 = 0;
               local_7dfc = (int)(uintptr_t)&gTrack_smashable_environment_specs[pbVar13[6] - 1];
@@ -1046,16 +1057,16 @@ LAB_004edf55:
                 local_7d50 = iVar9;
                 local_7dc0 = iVar11 + iVar6;
                 if (*(int *)(puVar14 + 0x22) == 1) {
-                  fVar5 = (float)param_2[0x2c] - local_7df8;
-                  fVar1 = (float)param_2[0x2d] - local_7df4;
-                  fVar4 = (float)param_2[0x2e] - local_7df0;
+                  fVar5 = ((float *)param_2)[0x2c] - local_7df8;
+                  fVar1 = ((float *)param_2)[0x2d] - local_7df4;
+                  fVar4 = ((float *)param_2)[0x2e] - local_7df0;
                   fVar3 = fVar4 * fVar4 + fVar1 * fVar1 + fVar5 * fVar5;
                 }
                 else {
                   if (*(int *)(puVar14 + 0x22) != 2) goto LAB_004ee0fc;
-                  fVar5 = local_7df8 - (float)param_2[0x2c];
-                  fVar1 = local_7df4 - (float)param_2[0x2d];
-                  fVar4 = local_7df0 - (float)param_2[0x2e];
+                  fVar5 = local_7df8 - ((float *)param_2)[0x2c];
+                  fVar1 = local_7df4 - ((float *)param_2)[0x2d];
+                  fVar4 = local_7df0 - ((float *)param_2)[0x2e];
                   fVar3 = fVar4 * fVar4 + fVar1 * fVar1 + fVar5 * fVar5;
                 }
                 if (sqrt((double)fVar3) <= gFloat_0058aec4) {
@@ -1099,7 +1110,8 @@ LAB_004ee0fc:
 LAB_004ee1c9:
                 if (*piVar8 != 0) goto code_r0x004ee1ce;
                 gSmash_explosions[iVar9].type = 1;
-                gSmash_explosions[iVar9].active = (int)(uintptr_t)param_3;
+                gSmash_explosions[iVar9].active = (int)(uintptr_t)param_2;
+#ifdef CARPOCALYPSE2_MATCHING
                 piVar8 = local_7dd8;
                 piVar18 = (int *)&gSmash_explosions[iVar9].what;
                 for (iVar11 = 0x25; iVar11 != 0; iVar11 = iVar11 + -1) {
@@ -1107,6 +1119,24 @@ LAB_004ee1c9:
                   piVar8 = piVar8 + 1;
                   piVar18 = piVar18 + 1;
                 }
+#else
+                /* The original copies 0x94 bytes from local_7dd8 on, relying on the order of the
+                   locals on the stack. That order is not guaranteed: store each field. */
+                piVar18 = (int *)&gSmash_explosions[iVar9].what;
+                memcpy(&piVar18[0], local_7dd8, sizeof(local_7dd8));
+                memcpy(&piVar18[3], &local_7dcc, 4);
+                memcpy(&piVar18[4], &local_7dc8, 4);
+                memcpy(&piVar18[5], &local_7dc4, 4);
+                piVar18[6] = local_7dc0;
+                memcpy(&piVar18[7], &local_7dbc, 4);
+                memcpy(&piVar18[8], &local_7db8, 4);
+                memcpy(&piVar18[9], &local_7db4, 4);
+                piVar18[13] = local_7da4;
+                memcpy(&piVar18[14], local_7da0, sizeof(local_7da0));
+                piVar18[34] = local_7d50;
+                memcpy(&piVar18[35], &local_7d4c, 4);
+                piVar18[36] = (int)(uintptr_t)local_7d48;
+#endif
               }
             }
           }
@@ -1116,7 +1146,7 @@ LAB_004ee1c9:
 LAB_004ede3d:
               if (((iVar11 == 0) || (pbVar13 = *(byte **)(iVar11 + 0x14), pbVar13 == (byte *)0x0))
                  || ((*pbVar13 != 0x26 ||
-                     (gUnknown_006b9c60[(int)(char)pbVar13[2] + (char)pbVar13[1] * 10]
+                     (gSmashable_track_indexable_triggers[(int)(char)pbVar13[2] + (char)pbVar13[1] * 10 - 11 * '0']
                       == 0)))) goto LAB_004edf55;
             }
             else {
@@ -1343,10 +1373,10 @@ void C2_HOOK_FASTCALL ActuallySmashCarPart(tCar_spec* pCar_spec, tCar_crush_smas
     flags = pSmashable->levels[pLevel].flags;
     if (pCar_spec == NULL || (flags & 0x1c) != 0) {
         if ((flags & 4) != 0 && PercentageChance(0x32)) {
-            pSmashable->funk_material->map_transform.m[0][0] *= 0.8f;
+            pSmashable->funk_material->map_transform.m[0][0] *= -1.0f;
         }
         if ((flags & 8) != 0 && PercentageChance(0x32)) {
-            pSmashable->funk_material->map_transform.m[1][1] *= 0.8f;
+            pSmashable->funk_material->map_transform.m[1][1] *= -1.0f;
         }
         if ((flags & 0x10) != 0) {
             i = IRandomBetween(0, 3);
@@ -1376,8 +1406,8 @@ random_rotate_1:
             fVar1 = -fVar1;
             goto set_m11;
 random_scale:
-            pSmashable->funk_material->map_transform.m[0][0] *= 0.8f;
-            fVar1 = pSmashable->funk_material->map_transform.m[1][1] * 0.8f;
+            pSmashable->funk_material->map_transform.m[0][0] *= -1.0f;
+            fVar1 = pSmashable->funk_material->map_transform.m[1][1] * -1.0f;
 set_m11:
             pSmashable->funk_material->map_transform.m[1][1] = fVar1;
         }
@@ -1702,7 +1732,7 @@ void C2_HOOK_FASTCALL DoPowerupRespawnSmash(br_actor *pActor) {
     br_bounds3* pBounds;
 
     if (gPowerup_respawn_smashable.mode_data.shrapnel.connotations.count_sounds != 0) {
-        DRS3StartSound3D(gXXX_outlet, gPowerup_respawn_smashable.mode_data.shrapnel.connotations.sounds[IRandomBetween(0, gPowerup_respawn_smashable.mode_data.shrapnel.connotations.count_sounds - 1)],
+        DRS3StartSound3D(gCar_outlet, gPowerup_respawn_smashable.mode_data.shrapnel.connotations.sounds[IRandomBetween(0, gPowerup_respawn_smashable.mode_data.shrapnel.connotations.count_sounds - 1)],
             (br_vector3*)((tU8*)pActor + 0x50), &gZero_v__car,
             1, 0xff, IRandomBetween(0xe000, 0x12000), 0x10000);
     }
@@ -2295,3 +2325,258 @@ void C2_HOOK_FASTCALL CreateSmashedGlassFragments(tU32 pSeed, br_vector3* pDirec
     srand(saved_random_seed);
 }
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include "spark.h"
+/* Port: the bits flying off smashed things are up to 200 actors of one or a few triangles each, and drawing one of
+ * them costs the Vita as much as a whole car door (some 60 us): 14 ms a frame for the seconds after a big crash.
+ * Their triangles are moved to world space here and drawn as one model per material. Blended ones (blood, glass) are
+ * depth-sorted by the renderer model by model, so they are also split by distance from the camera, a new layer every
+ * factor of two. C2_TEST_OFF bit 64 switches this off. */
+#define FRAGMENT_GROUPS 32
+#define FRAGMENT_VERTICES 800
+typedef struct {
+    br_material* material;
+    int layer;
+    br_actor* actor;
+    br_model model;
+    unsigned char* block; /* v11model, group, vertices, colours, faces, face colours: packed for this frame's count */
+    int nvertices, nfaces;
+} tFragment_group;
+static tFragment_group gFragment_groups[FRAGMENT_GROUPS];
+static struct {
+    br_material* material;
+    br_pixelmap* map;
+    int opacity, flags, class;
+} gFragment_materials[32];
+/* the glass and other bits of smashed things, then the shrapnel of explosions (spark.c) */
+#define FRAGMENT_BITS ((int)CARPOCALYPSE2_ASIZE(gSmash_glass_fragments))
+#define FRAGMENT_ACTORS (FRAGMENT_BITS + (int)CARPOCALYPSE2_ASIZE(gShrapnel))
+static br_uint_8 gFragment_styles[FRAGMENT_ACTORS];
+static unsigned char gFragment_group_of[FRAGMENT_ACTORS];
+static br_actor* FragmentActor(int i) {
+    return i < FRAGMENT_BITS ? gSmash_glass_fragments[i].actor : gShrapnel[i - FRAGMENT_BITS].actor;
+}
+static int gFragments_hidden;
+
+/* 0 opaque, 1 blended, 2 out of depth order. Working it out can mean reading the whole texture (over 1 ms), so the
+ * whole table is searched: with one place per address two materials could push each other out at every fragment. */
+static int FragmentMaterialClass(br_material* pMaterial) {
+    extern int C2MaterialClass(const br_material* pMaterial);
+    static unsigned last, next;
+    unsigned i = last;
+    if (gFragment_materials[i].material != pMaterial) {
+        for (i = 0; i < CARPOCALYPSE2_ASIZE(gFragment_materials) && gFragment_materials[i].material != pMaterial; i++) {
+        }
+        if (i == CARPOCALYPSE2_ASIZE(gFragment_materials)) {
+            i = next++ % CARPOCALYPSE2_ASIZE(gFragment_materials);
+            gFragment_materials[i].material = NULL;
+        }
+        last = i;
+    }
+    if (gFragment_materials[i].material != pMaterial || gFragment_materials[i].map != pMaterial->colour_map
+            || gFragment_materials[i].opacity != pMaterial->opacity || gFragment_materials[i].flags != (int)pMaterial->flags) {
+        gFragment_materials[i].material = pMaterial;
+        gFragment_materials[i].map = pMaterial->colour_map;
+        gFragment_materials[i].opacity = pMaterial->opacity;
+        gFragment_materials[i].flags = (int)pMaterial->flags;
+        gFragment_materials[i].class = C2MaterialClass(pMaterial);
+    }
+    return gFragment_materials[i].class;
+}
+
+void C2FragmentBatchRender(void) {
+    extern void C2VitaStampPrepared(struct v11model* m);
+    extern void C2VitaLog(const char* format, ...);
+    static int on = -1, with_shrapnel;
+    static unsigned seen, merged, frames;
+    br_matrix34 base; /* the fragments' parent to world */
+    int i, g, v, f, groups = 0;
+
+    gFragments_hidden = 0;
+    if (on < 0) {
+        int off = getenv("C2_TEST_OFF") == NULL ? 0 : atoi(getenv("C2_TEST_OFF"));
+        on = !(off & 64);
+        with_shrapnel = off & 16384 ? FRAGMENT_BITS : FRAGMENT_ACTORS;
+        memset(gFragment_group_of, 0xff, sizeof(gFragment_group_of));
+    }
+    if (!on) {
+        return;
+    }
+    BrTransformToMatrix34(&base, &gNon_track_actor->t);
+    /* which fragments, and how much each material gets */
+    for (i = 0; i < with_shrapnel; i++) {
+        br_actor* actor = FragmentActor(i);
+        br_material* material;
+        v11model* prepared;
+        int class = 0, layer = 0;
+        gFragment_group_of[i] = 0xff;
+        if (actor == NULL || actor->parent != gNon_track_actor || actor->children != NULL || actor->type != BR_ACTOR_MODEL
+                || actor->model == NULL || actor->model->prepared == NULL || (actor->model->flags & BR_MODF_CUSTOM)
+                || (actor->render_style != BR_RSTYLE_FACES && actor->render_style != BR_RSTYLE_DEFAULT)) {
+            continue;
+        }
+        seen++;
+        prepared = (v11model*)actor->model->prepared;
+        if (prepared->ngroups != 1 || prepared->groups[0].nvertices > 32 || prepared->groups[0].nfaces > 32) {
+            continue;
+        }
+        material = actor->model->faces != NULL && actor->model->faces[0].material != NULL ? actor->model->faces[0].material : actor->material;
+        if (material == NULL || (actor->model->faces == NULL && prepared->groups[0].stored != NULL)
+                || (prepared->groups[0].stored != NULL && prepared->groups[0].stored != material->stored)
+                || (class = FragmentMaterialClass(material)) == 2) {
+            static int logged;
+            if (logged < 12 && getenv("C2_TEST_SLOW") != NULL && (frames & 15) == 0) {
+                logged++;
+                C2VitaLog("FRAGMENT alone: material=%s map=%s type=%d opacity=%d flags=%x class=%d faces=%d stored=%d nv=%d nf=%d\n",
+                    material != NULL && material->identifier ? material->identifier : "?",
+                    material != NULL && material->colour_map && material->colour_map->identifier ? material->colour_map->identifier : "-",
+                    material != NULL && material->colour_map ? material->colour_map->type : -1, material != NULL ? material->opacity : -1,
+                    material != NULL ? (unsigned)material->flags : 0, material != NULL ? FragmentMaterialClass(material) : -1,
+                    actor->model->faces != NULL, prepared->groups[0].stored == NULL ? 0 : material != NULL && prepared->groups[0].stored == material->stored ? 1 : 2,
+                    prepared->groups[0].nvertices, prepared->groups[0].nfaces);
+            }
+            continue;
+        }
+        if (class == 1) {
+            br_vector3 d;
+            float distance;
+            BrVector3Sub(&d, &actor->t.t.translate.t, (br_vector3*)gCamera_to_world.m[3]);
+            distance = BrVector3LengthSquared(&d);
+            for (layer = 1; layer < 7 && distance > 4.f; layer++) { /* 2, 4, 8 ... units */
+                distance *= .25f;
+            }
+        }
+        for (g = 0; g < groups && (gFragment_groups[g].material != material || gFragment_groups[g].layer != layer); g++) {
+        }
+        if (g == groups) {
+            if (groups == FRAGMENT_GROUPS) {
+                continue;
+            }
+            gFragment_groups[g].material = material;
+            gFragment_groups[g].layer = layer;
+            gFragment_groups[g].nvertices = gFragment_groups[g].nfaces = 0;
+            groups++;
+        }
+        if (gFragment_groups[g].nvertices + prepared->groups[0].nvertices > FRAGMENT_VERTICES
+                || gFragment_groups[g].nfaces + prepared->groups[0].nfaces > FRAGMENT_VERTICES) {
+            continue;
+        }
+        gFragment_groups[g].nvertices += prepared->groups[0].nvertices;
+        gFragment_groups[g].nfaces += prepared->groups[0].nfaces;
+        gFragment_group_of[i] = (unsigned char)g;
+        merged++;
+    }
+    ++frames;
+    if (getenv("C2_TEST_SLOW") != NULL && frames % 600 == 0) {
+        C2VitaLog("FRAGMENTS per frame: %u.%u, merged %u.%u, materials now %d\n", seen / 600, seen / 60 % 10, merged / 600, merged / 60 % 10, groups);
+        seen = merged = 0;
+    }
+    for (g = 0; g < groups; g++) {
+        tFragment_group* group = &gFragment_groups[g];
+        v11model* prepared;
+        v11group* out;
+        size_t at;
+        br_vector3 lo, hi;
+
+        if (group->actor == NULL) {
+            group->block = malloc(sizeof(v11model) + sizeof(v11group)
+                + FRAGMENT_VERTICES * (sizeof(fmt_vertex) + sizeof(v11face) + 2 * sizeof(br_colour)) + 16);
+            group->actor = group->block != NULL ? BrActorAllocate(BR_ACTOR_MODEL, NULL) : NULL;
+            if (group->actor == NULL) {
+                on = 0;
+                return;
+            }
+            group->actor->t.type = BR_TRANSFORM_IDENTITY;
+            group->actor->model = &group->model;
+            group->actor->render_style = BR_RSTYLE_FACES;
+            group->model.identifier = "C2 fragments";
+            group->model.flags = BR_MODF_PREPREPARED | BR_MODF_CUSTOM_BOUNDS;
+        }
+        prepared = (v11model*)group->block;
+        memset(prepared, 0, sizeof(*prepared) + sizeof(*out));
+        out = (v11group*)(prepared + 1);
+        prepared->ngroups = 1;
+        prepared->groups = out;
+        at = sizeof(*prepared) + sizeof(*out);
+        out->vertices = (fmt_vertex*)(group->block + at);
+        at += group->nvertices * sizeof(fmt_vertex);
+        out->vertex_colours = (br_colour*)(group->block + at);
+        at += group->nvertices * sizeof(br_colour);
+        out->face_colours.colours = (br_colour*)(group->block + at);
+        at += group->nfaces * sizeof(br_colour);
+        out->faces = (v11face*)(group->block + at);
+        at += group->nfaces * sizeof(v11face);
+        prepared->size = at;
+        BrVector3Set(&lo, 1e30f, 1e30f, 1e30f);
+        BrVector3Set(&hi, -1e30f, -1e30f, -1e30f);
+        for (i = 0; i < with_shrapnel; i++) {
+            br_actor* actor = FragmentActor(i);
+            const v11group* in;
+            br_matrix34 m;
+            fmt_vertex* dst;
+            if (gFragment_group_of[i] != g) {
+                continue;
+            }
+            in = &((v11model*)actor->model->prepared)->groups[0];
+            if (actor->t.type <= BR_TRANSFORM_MATRIX34_LP) {
+                BrMatrix34Mul(&m, &actor->t.t.mat, &base);
+            } else {
+                br_matrix34 own;
+                BrTransformToMatrix34(&own, &actor->t);
+                BrMatrix34Mul(&m, &own, &base);
+            }
+            dst = out->vertices + out->nvertices;
+            for (v = 0; v < in->nvertices; v++) {
+                const fmt_vertex* src = &in->vertices[v];
+                int k;
+                BrMatrix34ApplyP(&dst[v].p, &src->p, &m);
+                BrMatrix34ApplyV(&dst[v].n, &src->n, &m);
+                dst[v].map = src->map;
+                out->vertex_colours[out->nvertices + v] = in->vertex_colours[v];
+                for (k = 0; k < 3; k++) {
+                    if (dst[v].p.v[k] < lo.v[k]) lo.v[k] = dst[v].p.v[k];
+                    if (dst[v].p.v[k] > hi.v[k]) hi.v[k] = dst[v].p.v[k];
+                }
+            }
+            for (f = 0; f < in->nfaces; f++) {
+                v11face* face = &out->faces[out->nfaces + f];
+                *face = in->faces[f]; /* its plane equation is not used by the GL renderer */
+                face->vertices[0] = (br_uint_16)(face->vertices[0] + out->nvertices);
+                face->vertices[1] = (br_uint_16)(face->vertices[1] + out->nvertices);
+                face->vertices[2] = (br_uint_16)(face->vertices[2] + out->nvertices);
+                out->face_colours.colours[out->nfaces + f] = in->face_colours.colours[f];
+            }
+            out->nvertices = (br_uint_16)(out->nvertices + in->nvertices);
+            out->nfaces = (br_uint_16)(out->nfaces + in->nfaces);
+            gFragment_styles[i] = actor->render_style;
+            actor->render_style = BR_RSTYLE_NONE; /* until C2FragmentBatchRestore */
+        }
+        gFragments_hidden = 1;
+        if (!(hi.v[0] >= lo.v[0]) || !(hi.v[1] >= lo.v[1]) || !(hi.v[2] >= lo.v[2])) {
+            continue; /* nothing, or not numbers */
+        }
+        group->model.prepared = prepared;
+        group->model.bounds.min = lo;
+        group->model.bounds.max = hi;
+        group->actor->material = group->material;
+        C2VitaStampPrepared(prepared);
+        BrZbsSceneRenderAdd(group->actor);
+    }
+}
+
+void C2FragmentBatchRestore(void) {
+    int i;
+    if (!gFragments_hidden) {
+        return;
+    }
+    gFragments_hidden = 0;
+    for (i = 0; i < FRAGMENT_ACTORS; i++) {
+        if (gFragment_group_of[i] != 0xff) {
+            FragmentActor(i)->render_style = gFragment_styles[i];
+        }
+    }
+}
+#endif

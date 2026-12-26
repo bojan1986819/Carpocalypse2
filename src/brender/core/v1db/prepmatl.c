@@ -1,3 +1,7 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+extern int C2VitaHUDRecording; /* vita_hudjob.h */
+#endif
 #include "prepmatl.h"
 
 #include "dbsetup.h"
@@ -7,8 +11,27 @@
  */
 #define PARTS_MASK ((unsigned)(BR_STATE_SURFACE | BR_STATE_PRIMITIVE | BR_STATE_CULL))
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+static void C2VitaApplyMaterial(void* mat, unsigned short flags) {
+    BrMaterialUpdate((br_material*)mat, flags);
+}
+#endif
+
 // FUNCTION: CARMA2_HW 0x00520e70
 void C2_HOOK_CDECL BrMaterialUpdate(br_material* mat, br_uint_16 flags) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (v1db.renderer != NULL) {
+        if (C2VitaModelJobsEnabled == 4 && !C2VitaHUDRecording) {
+            /* Token arrays can be stack-backed (fonts), or reused between
+             * different materials (powerup/tint opacity). Keep their synchronous
+             * consumption; scalar material fields and map references persist. */
+            int safe = !((flags & BR_MATU_EXTRA_PRIM) && mat->extra_prim != NULL)
+                && !((flags & BR_MATU_EXTRA_SURF) && mat->extra_surf != NULL);
+            if (C2VitaMJDeferMaterial(mat, flags, safe, C2VitaApplyMaterial)) return;
+        }
+        C2VitaMJBarrierSite(C2MJ_MATERIAL_UPDATE);
+    }
+#endif
     br_token_value tva[32];
     br_token_value* tvp;
     br_token t;
@@ -285,6 +308,10 @@ void C2_HOOK_CDECL BrMaterialUpdate(br_material* mat, br_uint_16 flags) {
 
 // FUNCTION: CARMA2_HW 0x00521460
 void C2_HOOK_STDCALL BrMaterialClear(br_material* mat) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    /* A newly pending material can still have stored == NULL. */
+    if (C2VitaModelJobsEnabled == 4) C2VitaMJBarrierSite(C2MJ_FREE);
+#endif
     br_object* stored = (br_object*)mat->stored;
 
     C2_HOOK_STATIC_ASSERT_STRUCT_OFFSET(br_renderer_state_stored_dispatch, _free, 0x10);

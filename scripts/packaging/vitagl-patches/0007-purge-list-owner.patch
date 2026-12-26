@@ -1,0 +1,97 @@
+--- a/source/gxm.c
++++ b/source/gxm.c
+@@ -108,12 +108,13 @@
+ #endif
+ uint32_t vgl_framecount = 0; // Current frame number since application started
+ 
+-void *frame_purge_list[FRAME_PURGE_FREQ][FRAME_PURGE_LIST_SIZE]; // Purge list for internal elements
+-void *frame_rt_purge_list[FRAME_PURGE_FREQ][FRAME_PURGE_RENDERTARGETS_LIST_SIZE]; // Purge list for rendertargets
++void *frame_purge_list[FRAME_PURGE_LISTS][FRAME_PURGE_LIST_SIZE]; // Purge list for internal elements
++void *frame_rt_purge_list[FRAME_PURGE_LISTS][FRAME_PURGE_RENDERTARGETS_LIST_SIZE]; // Purge list for rendertargets
+ int frame_purge_idx = 0; // Index for currently populatable purge list
+ int frame_elem_purge_idx = 0; // Index for currently populatable purge list element
+ int frame_rt_purge_idx = 0; // Index for currently populatable purge list rendertarget
+-static int frame_purge_clean_idx = 1;
++static int frame_purge_clean_idx = 2; // C2 port: owned by the garbage collector, always one list ahead of the one being filled
++uint32_t vgl_c2_gc_us; // C2 port: cumulative time spent by the garbage collector
+ SceUID gc_mutex[2];
+ static int gc_thread_priority = 0x10000100;
+ static int gc_thread_affinity = 0;
+@@ -281,6 +282,7 @@
+ 		// Waiting for garbage collection request
+ 		sceKernelWaitSema(gc_mutex[0], 1, NULL);
+ #endif
++		uint32_t c2_t0 = sceKernelGetProcessTimeLow();
+ 		// Purging all elements marked for deletion
+ 		for (int i = 0; i < FRAME_PURGE_LIST_SIZE; i++) {
+ 			if (frame_purge_list[frame_purge_clean_idx][i]) {
+@@ -296,10 +298,8 @@
+ 			} else
+ 				break;
+ 		}
+-		frame_purge_clean_idx = (frame_purge_clean_idx + 1) % FRAME_PURGE_FREQ;
+-		frame_purge_idx = (frame_purge_idx + 1) % FRAME_PURGE_FREQ;
+-		frame_elem_purge_idx = 0;
+-		frame_rt_purge_idx = 0;
++		frame_purge_clean_idx = (frame_purge_clean_idx + 1) % FRAME_PURGE_LISTS;
++		vgl_c2_gc_us += sceKernelGetProcessTimeLow() - c2_t0;
+ #ifndef HAVE_SINGLE_THREADED_GC
+ 		sceKernelSignalSema(gc_mutex[1], 1);
+ 	}
+@@ -357,8 +357,8 @@
+ 
+ #ifndef HAVE_SINGLE_THREADED_GC
+ 	// Initializing garbage collector
+-	gc_mutex[0] = sceKernelCreateSema("vitaGL GC Sema Push", 0, 0, FRAME_PURGE_FREQ, NULL);
+-	gc_mutex[1] = sceKernelCreateSema("vitaGL GC Sema Pull", 0, FRAME_PURGE_FREQ, FRAME_PURGE_FREQ, NULL);
++	gc_mutex[0] = sceKernelCreateSema("vitaGL GC Sema Push", 0, 0, 1, NULL);
++	gc_mutex[1] = sceKernelCreateSema("vitaGL GC Sema Pull", 0, 1, 1, NULL);
+ #ifdef HAVE_PTHREAD
+ 	pthread_create(&gc_thread, NULL, garbage_collector, NULL);
+ 	pthread_setaffinity_np(gc_thread, 4, &gc_thread_affinity);
+@@ -989,7 +989,12 @@
+ 	}
+ 
+ 	// Starting garbage collector job
++	// C2 port: the list to fill is changed here, by the thread that fills it. The garbage collector did it when
++	// it was done, while the next frame's elements were already being added: some got lost or overwritten.
+ #ifdef HAVE_SINGLE_THREADED_GC
++	frame_purge_idx = (frame_purge_idx + 1) % FRAME_PURGE_LISTS;
++	frame_elem_purge_idx = 0;
++	frame_rt_purge_idx = 0;
+ 	garbage_collector(0, NULL);
+ #else
+ 	{
+@@ -997,6 +1002,9 @@
+ 		sceKernelWaitSema(gc_mutex[1], 1, NULL);
+ 		vgl_c2_swap_gc_us += sceKernelGetProcessTimeLow() - c2_t0;
+ 	}
++	frame_purge_idx = (frame_purge_idx + 1) % FRAME_PURGE_LISTS;
++	frame_elem_purge_idx = 0;
++	frame_rt_purge_idx = 0;
+ 	sceKernelSignalSema(gc_mutex[0], 1);
+ #endif
+ }
+--- a/source/shared.h
++++ b/source/shared.h
+@@ -47,6 +47,7 @@
+ #define FRAME_PURGE_LIST_SIZE 16384 // Number of elements a single frame can hold
+ #define FRAME_PURGE_RENDERTARGETS_LIST_SIZE 128 // Number of rendertargets a single frame can hold
+ #define FRAME_PURGE_FREQ 4 // Frequency in frames for garbage collection
++#define FRAME_PURGE_LISTS (FRAME_PURGE_FREQ + 1) // C2 port: one is being filled, one being purged by the garbage collector thread
+ #define BUFFERS_NUM 256 // Maximum amount of framebuffers objects usable
+ #ifdef HAVE_HIGH_FFP_TEXUNITS
+ #define FFP_VERTEX_ATTRIBS_NUM 9 // Number of attributes used in ffp shaders
+--- a/source/utils/mem_utils.h
++++ b/source/utils/mem_utils.h
+@@ -44,8 +44,8 @@
+ #endif
+ 
+ // Garbage collector related stuffs
+-extern void *frame_purge_list[FRAME_PURGE_FREQ][FRAME_PURGE_LIST_SIZE]; // Purge list for internal elements
+-extern void *frame_rt_purge_list[FRAME_PURGE_FREQ][FRAME_PURGE_RENDERTARGETS_LIST_SIZE]; // Purge list for rendertargets
++extern void *frame_purge_list[FRAME_PURGE_LISTS][FRAME_PURGE_LIST_SIZE]; // Purge list for internal elements
++extern void *frame_rt_purge_list[FRAME_PURGE_LISTS][FRAME_PURGE_RENDERTARGETS_LIST_SIZE]; // Purge list for rendertargets
+ extern int frame_purge_idx; // Index for currently populatable purge list
+ extern int frame_elem_purge_idx; // Index for currently populatable purge list element
+ extern int frame_rt_purge_idx; // Index for currently populatable purge list rendertarget

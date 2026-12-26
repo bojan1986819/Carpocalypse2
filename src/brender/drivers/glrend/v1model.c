@@ -9,8 +9,23 @@
 #include <string.h>
 #ifdef __vita__
 #include "../../../carma2/platform/sdl3/vita_perf.h"
-#define PHASE(x) C2VitaPhasePush(x)
-#define PHASE_END() C2VitaPhasePop()
+vita_driver_state C2VitaDriverState;
+void C2VitaDriverStateInvalidate(void) { memset(&C2VitaDriverState, 0, sizeof(C2VitaDriverState)); }
+void C2VitaDriverStateFrameReset(void) {
+    /* Swap does not edit texture-object parameters; retain those across frames. */
+    memset(C2VitaDriverState.value, 0, sizeof(C2VitaDriverState.value));
+    C2VitaDriverState.active_valid = 0;
+    C2VitaDriverState.selected_valid = 0;
+    memset(C2VitaDriverState.bound_valid, 0, sizeof(C2VitaDriverState.bound_valid));
+}
+void C2VitaDriverTextureInvalidate(void) {
+    C2VitaDriverState.active_valid = 0;
+    C2VitaDriverState.selected_valid = 0;
+    memset(C2VitaDriverState.bound_valid, 0, sizeof(C2VitaDriverState.bound_valid));
+    memset(C2VitaDriverState.texture, 0, sizeof(C2VitaDriverState.texture));
+}
+#define PHASE(x) do { if (!C2VitaMJGLWorker) C2VitaPhasePush(x); } while (0)
+#define PHASE_END() do { if (!C2VitaMJGLWorker) C2VitaPhasePop(); } while (0)
 #else
 #define PHASE(x) ((void)0)
 #define PHASE_END() ((void)0)

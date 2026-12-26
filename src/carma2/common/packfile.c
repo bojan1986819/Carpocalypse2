@@ -529,8 +529,10 @@ static int FilePrefetchThread(SceSize args, void* argp) {
     char cache_path[256], temp_path[256];
     unsigned header[3];
     int count = 0, i, use_cache = 0;
+    extern void C2VitaBackgroundThread(void);
     (void)args;
     (void)argp;
+    C2VitaBackgroundThread();
     dir = sceIoDopen(gFile_prefetch_dir);
     if (dir < 0) return 0;
     memset(&entry, 0, sizeof(entry));

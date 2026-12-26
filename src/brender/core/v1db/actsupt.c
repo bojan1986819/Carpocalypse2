@@ -99,6 +99,12 @@ void C2_HOOK_STDCALL RenumberActor(br_actor* a, int d) {
 br_actor* C2_HOOK_CDECL BrActorAdd(br_actor* parent, br_actor* a) {
     br_actor* ac;
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    { extern void C2VitaInvalidateTraversal(void); C2VitaInvalidateTraversal(); }
+#endif
+#ifndef CARPOCALYPSE2_MATCHING
+    { extern void C2TrackBatchActorChanged(br_actor* pActor); C2TrackBatchActorChanged(parent); }
+#endif
     BrSimpleAddHead((br_simple_list*)&parent->children, (br_simple_node*)a);
     a->parent = parent;
 
@@ -115,6 +121,12 @@ br_actor* C2_HOOK_CDECL BrActorAdd(br_actor* parent, br_actor* a) {
 br_actor* C2_HOOK_CDECL BrActorRemove(br_actor* a) {
     br_actor* ac;
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    { extern void C2VitaInvalidateTraversal(void); C2VitaInvalidateTraversal(); }
+#endif
+#ifndef CARPOCALYPSE2_MATCHING
+    { extern void C2TrackBatchActorChanged(br_actor* pActor); C2TrackBatchActorChanged(a); }
+#endif
     BrSimpleRemove((br_simple_node*)a);
     a->parent = NULL;
     a->depth = 0;
@@ -137,6 +149,12 @@ void C2_HOOK_CDECL BrActorRelink(br_actor* parent, br_actor* a) {
 
     BrActorToActorMatrix34(&mat, a, parent);
     BrMatrix34ToTransform(&a->t, &mat);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    { extern void C2VitaInvalidateTraversal(void); C2VitaInvalidateTraversal(); }
+#endif
+#ifndef CARPOCALYPSE2_MATCHING
+    { extern void C2TrackBatchActorChanged(br_actor* pActor); C2TrackBatchActorChanged(a); C2TrackBatchActorChanged(parent); }
+#endif
     BrSimpleRemove((br_simple_node*)a);
     a->parent = NULL;
     a->depth = 0;
@@ -226,6 +244,12 @@ br_actor* C2_HOOK_CDECL BrActorAllocate(br_uint_8 type, void* type_data) {
 // FUNCTION: CARMA2_HW 0x0051e300
 void C2_HOOK_STDCALL InternalActorFree(br_actor* a) {
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    { extern void C2VitaInvalidateTraversal(void); C2VitaInvalidateTraversal(); }
+#endif
+#ifndef CARPOCALYPSE2_MATCHING
+    { extern void C2TrackBatchActorChanged(br_actor* pActor); C2TrackBatchActorChanged(a); }
+#endif
     while (a->children != NULL) {
         InternalActorFree((br_actor*)BrSimpleRemove((br_simple_node*)a->children));
     }

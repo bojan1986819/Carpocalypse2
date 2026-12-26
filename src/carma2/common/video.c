@@ -82,7 +82,7 @@ br_uint_16* gQuicktime_frame_pixel_conversion_table;
 int gQuicktime_frame_flags = 1;
 
 // GLOBAL: CARMA2_HW 0x0065ef34
-undefined2 DAT_0065ef34;
+undefined2 DAT_0065ef34 = 0x10;
 
 // GLOBAL: CARMA2_HW 0x006a0c28
 int gRecording_paused;

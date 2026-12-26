@@ -8,8 +8,21 @@ include(CMakeDependentOption)
 if(VITA)
     set(CMAKE_C_STANDARD 11)
     set(CMAKE_C_FLAGS_RELEASE "-O2 -DNDEBUG")
+    # test builds: C2_VITA_EXTRA_FLAGS is added to every file (vita-prof.sh, compiler comparisons)
+    if(C2_VITA_EXTRA_FLAGS)
+        string(APPEND CMAKE_C_FLAGS_RELEASE " ${C2_VITA_EXTRA_FLAGS}")
+    endif()
     # The recovered code uses retail float/int aliasing and separate operations.
     add_compile_options(-fno-strict-aliasing -ffp-contract=off -fno-short-enums)
+    # The functions called in every frame next to each other: fewer instruction cache misses
+    # (0.2-0.4 ms in the heavy frames). The list was measured with the instrumented build.
+    include(CheckLinkerFlag)
+    set(C2_VITA_ORDER_FLAG "-Wl,--section-ordering-file=${CMAKE_CURRENT_SOURCE_DIR}/scripts/vita/hotorder.ld")
+    check_linker_flag(C "${C2_VITA_ORDER_FLAG}" C2_VITA_HAS_SECTION_ORDERING)
+    if(C2_VITA_HAS_SECTION_ORDERING)
+        add_compile_options(-ffunction-sections)
+        add_link_options("${C2_VITA_ORDER_FLAG}")
+    endif()
 endif()
 
 
@@ -223,7 +236,7 @@ if(VITA)
     # LiveArea bubble/background: 8-bit indexed PNGs made from the game's title screen and icon
     set(C2_VITA_SCE_SYS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/vita/sce_sys")
     vita_create_vpk(carpocalypse2.vpk C2VITA001 eboot.bin
-        VERSION 01.10 NAME "Carmageddon 2"
+        VERSION 01.20 NAME "Carmageddon 2"
         FILE ${C2_VITA_SCE_SYS}/icon0.png sce_sys/icon0.png
         FILE ${C2_VITA_SCE_SYS}/pic0.png sce_sys/pic0.png
         FILE ${C2_VITA_SCE_SYS}/livearea/contents/bg.png sce_sys/livearea/contents/bg.png

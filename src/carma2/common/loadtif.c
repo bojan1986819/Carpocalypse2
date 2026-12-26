@@ -22,6 +22,51 @@ extern const char* carpocalypse2_fix_path_case(const char* pPath);
 #include <sys/types.h>
 #include <sys/stat.h>
 
+#ifndef CARPOCALYPSE2_MATCHING
+/* port: the loaders below trust the header of the file. A picture whose rows do not fit the pixelmap they are
+ * decoded into (its 16-bit row size included) is refused here, and the row buffer is never smaller than what the loops read. */
+static TIFF* C2TiffOpen(const char* pPath, const char* pMode) {
+    br_uint_32 width = 0;
+    br_uint_32 height = 0;
+    br_uint_16 samples = 1;
+    TIFF* tif = TIFFOpen(pPath, pMode);
+
+    if (tif == NULL) {
+        return NULL;
+    }
+    TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &width);
+    TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &height);
+    TIFFGetFieldDefaulted(tif, TIFFTAG_SAMPLESPERPIXEL, &samples);
+    if (width == 0 || height == 0 || width > 0x2000 || height > 0x2000 || samples == 0 || TIFFScanlineSize(tif) <= 0
+        || (samples == 1 && TIFFScanlineSize(tif) > (tmsize_t)width)) {
+        TIFFClose(tif);
+        return NULL;
+    }
+    return tif;
+}
+
+static size_t C2TiffRowSize(TIFF* pTif, br_uint_32 pWidth, br_uint_16 pSamples) {
+    size_t size = (size_t)TIFFScanlineSize(pTif);
+    size_t needed = ((size_t)pWidth + 1) * (pSamples < 4 ? 4 : pSamples);
+
+    return size < needed ? needed : size;
+}
+
+/* the palette is read as 256 entries */
+static int C2TiffHasPalette(TIFF* pTif) {
+    br_uint_16 bits = 1;
+    br_uint_16* red;
+    br_uint_16* green;
+    br_uint_16* blue;
+
+    TIFFGetFieldDefaulted(pTif, TIFFTAG_BITSPERSAMPLE, &bits);
+    return bits == 8 && TIFFGetField(pTif, TIFFTAG_COLORMAP, &red, &green, &blue);
+}
+#else
+#define C2TiffOpen(pPath, pMode) TIFFOpen(pPath, pMode)
+#define C2TiffRowSize(pTif, pWidth, pSamples) TIFFScanlineSize(pTif)
+#endif
+
 // FUNCTION: CARMA2_HW 0x00485130
 br_pixelmap* C2_HOOK_FASTCALL LoadTiffPixelmap(const char* path, int flags) {
     TIFF* tif;
@@ -32,10 +77,13 @@ br_pixelmap* C2_HOOK_FASTCALL LoadTiffPixelmap(const char* path, int flags) {
     br_uint_16 samples_per_pixel;
     br_uint_8* scanline_buffer;
 
-    tif = TIFFOpen(path, "r");
+    tif = C2TiffOpen(path, "r");
     if (tif == NULL) {
         return NULL;
     }
+#ifndef CARPOCALYPSE2_MATCHING
+    photometric = 0xffff; /* port: the tag may be missing */
+#endif
     TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &photometric);
     if (photometric == PHOTOMETRIC_RGB) {
         br_uint_8* src;
@@ -50,7 +98,7 @@ br_pixelmap* C2_HOOK_FASTCALL LoadTiffPixelmap(const char* path, int flags) {
             TIFFClose(tif);
             return NULL;
         }
-        scanline_buffer = _TIFFmalloc(TIFFScanlineSize(tif));
+        scanline_buffer = _TIFFmalloc(C2TiffRowSize(tif, width, samples_per_pixel));
         if (scanline_buffer == NULL) {
             BrPixelmapFree(pm);
             TIFFClose(tif);
@@ -104,7 +152,7 @@ br_pixelmap* C2_HOOK_FASTCALL LoadTiffPixelmap(const char* path, int flags) {
                 }
             }
         } else {
-            scanline_buffer = _TIFFmalloc(TIFFScanlineSize(tif));
+            scanline_buffer = _TIFFmalloc(C2TiffRowSize(tif, width, samples_per_pixel));
             if (scanline_buffer == NULL) {
                 BrPixelmapFree(pm);
                 TIFFClose(tif);
@@ -127,6 +175,13 @@ br_pixelmap* C2_HOOK_FASTCALL LoadTiffPixelmap(const char* path, int flags) {
             TIFFClose(tif);
             return NULL;
         }
+#ifndef CARPOCALYPSE2_MATCHING
+        if (!C2TiffHasPalette(tif)) {
+            BrPixelmapFree(pm);
+            TIFFClose(tif);
+            return NULL;
+        }
+#endif
         TIFFGetField(tif, TIFFTAG_COLORMAP, &red, &green, &blue);
         pm->map = CreatePalettePixelmapFromRGBChannels(red, green, blue, flags);
         if (pm->map == NULL) {
@@ -628,13 +683,16 @@ br_pixelmap* C2_HOOK_FASTCALL LoadTiff8bit(const char *pPath, int pFlags, int *p
     br_uint_16* colorMap_Green;
     br_uint_16* colorMap_Blue;
 
-    tif = TIFFOpen(pPath, "r");
+    tif = C2TiffOpen(pPath, "r");
     if (tif == NULL) {
         *pError_code = 4;
         return NULL;
     }
     TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &height);
     TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &width);
+#ifndef CARPOCALYPSE2_MATCHING
+    samples_per_pixel = 1; /* port: the tag may be missing */
+#endif
     TIFFGetField(tif, TIFFTAG_SAMPLESPERPIXEL, &samples_per_pixel);
     pm = BrPixelmapAllocate(BR_PMT_INDEX_8, width, height, NULL, 0);
     if (pm == NULL) {
@@ -644,10 +702,12 @@ br_pixelmap* C2_HOOK_FASTCALL LoadTiff8bit(const char *pPath, int pFlags, int *p
     }
     if (samples_per_pixel == 1) {
         for (y = 0; y < height; y++) {
-            TIFFReadScanline(tif, (br_uint_8*)pm->pixels + y * pm->row_bytes, y, 0);
+            if (TIFFReadScanline(tif, (br_uint_8*)pm->pixels + y * pm->row_bytes, y, 0) <= 0) {
+                break;
+            }
         }
     } else {
-        scanline_buffer = malloc(TIFFScanlineSize(tif));
+        scanline_buffer = malloc(C2TiffRowSize(tif, width, samples_per_pixel));
         if (scanline_buffer == NULL) {
             TIFFClose(tif);
             BrPixelmapFree(pm);
@@ -677,6 +737,14 @@ br_pixelmap* C2_HOOK_FASTCALL LoadTiff8bit(const char *pPath, int pFlags, int *p
         return NULL;
     }
     if ((pFlags & kLoadTextureFlags_KeepShadeTable) != 0) {
+#ifndef CARPOCALYPSE2_MATCHING
+        if (!C2TiffHasPalette(tif)) {
+            TIFFClose(tif);
+            BrPixelmapFree(pm);
+            *pError_code = 4;
+            return NULL;
+        }
+#endif
         TIFFGetField(tif, TIFFTAG_COLORMAP, &colorMap_Red, &colorMap_Green, &colorMap_Blue);
         pm->map = CreatePalettePixelmapFromRGBChannels(colorMap_Red, colorMap_Green, colorMap_Blue, pFlags & kLoadTextureFlags_PalatteRGB555);
         if (pm->map == NULL) {
@@ -707,7 +775,7 @@ br_pixelmap* C2_HOOK_FASTCALL LoadTiff16bit(const char *pPath, int pFlags, int *
     br_uint_8 blu;
     br_uint_8 alp;
 
-    tif = TIFFOpen(pPath, "r");
+    tif = C2TiffOpen(pPath, "r");
     if (tif == NULL) {
         *pError_code = 4;
         return NULL;
@@ -730,7 +798,7 @@ br_pixelmap* C2_HOOK_FASTCALL LoadTiff16bit(const char *pPath, int pFlags, int *
         *pError_code = 2;
         return NULL;
     }
-    scanline_buffer = _TIFFmalloc(TIFFScanlineSize(tif));
+    scanline_buffer = _TIFFmalloc(C2TiffRowSize(tif, width, samples_per_pixel));
     if (scanline_buffer == NULL) {
         TIFFClose(tif);
         BrPixelmapFree(pm);
@@ -794,7 +862,7 @@ br_pixelmap* C2_HOOK_FASTCALL LoadTiffUsingPalette(const char* pPath, br_pixelma
     br_uint_8 blu;
     br_uint_8 alp;
 
-    tif = TIFFOpen(pPath, "r");
+    tif = C2TiffOpen(pPath, "r");
     if (tif == NULL) {
         *pError_code = 4;
         return NULL;
@@ -808,7 +876,7 @@ br_pixelmap* C2_HOOK_FASTCALL LoadTiffUsingPalette(const char* pPath, br_pixelma
         *pError_code = 2;
         return NULL;
     }
-    scanline_buffer = _TIFFmalloc(TIFFScanlineSize(tif));
+    scanline_buffer = _TIFFmalloc(C2TiffRowSize(tif, width, samples_per_pixel));
     if (scanline_buffer == NULL) {
         TIFFClose(tif);
         BrPixelmapFree(pm);

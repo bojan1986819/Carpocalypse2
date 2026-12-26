@@ -1,3 +1,6 @@
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 /*
  * Renderer methods
  *
@@ -84,11 +87,44 @@ static br_uint_16 RendererFlipBaseY(br_device_pixelmap* colour_target, br_uint_1
     return screen_height - colour_target->pm_height - colour_target->pm_base_y;
 }
 
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+void C2VitaMJPipeSceneGL(br_renderer* self, unsigned fbo, const int* vp, int wireframe) {
+    HVIDEO video = &self->pixelmap->screen->asFront.video;
+    extern int gGLModelUboValid;
+    C2VitaMJAssertOwner();
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
+    glUseProgram(video->brenderProgram.program);
+    glBindBufferBase(GL_UNIFORM_BUFFER, video->brenderProgram.blockBindingScene, video->brenderProgram.uboScene);
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, GL_SCENE_UNIFORM_BYTES, &self->state.cache.scene);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    glBindBufferBase(GL_UNIFORM_BUFFER, video->brenderProgram.blockBindingModel, video->brenderProgram.uboModel);
+    glUniform1i(video->brenderProgram.uniforms.main_texture, video->brenderProgram.mainTextureBinding);
+    if (self->pixelmap->msaa_samples) glEnable(GL_MULTISAMPLE);
+    gGLModelUboValid = 0;
+    self->has_begun = 1;
+    GL_CHECK_ERROR();
+}
+#endif
+
 static void BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), sceneBegin)(br_renderer* self) {
     br_device_pixelmap* screen = self->pixelmap->screen;
     HVIDEO hVideo = &screen->asFront.video;
     br_device_pixelmap *colour_target = NULL, *depth_target = NULL;
 
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaMJDeferredTake(C2MJ_HUD_SCENE_BEGIN);
+    if (C2VitaMJActive() && C2VitaModelJobsEnabled != 3) {
+        /* MJ: a nested scene changes scene UBO/targets/cache. Keep the remainder
+         * direct, preserving transparency without ending/flushing the old scene. */
+        static unsigned nested_scenes;
+        extern void C2VitaLog(const char*, ...);
+        C2VitaMJEnter(C2MJ_INELIGIBLE);
+        C2VitaMJInlineRemainder();
+        if (nested_scenes++ < 8 || nested_scenes % 600 == 0)
+            C2VitaLog("VITA MJ nested scene: joined; remainder inline\n");
+    }
+#endif
     self->scene_stats.face_group_count = 0;
     self->scene_stats.triangles_drawn_count = 0;
     self->scene_stats.triangles_rendered_count = 0;
@@ -118,6 +154,10 @@ static void BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), sceneBegin)(br_renderer
     BREND_FN(State, Reset)(&self->state.cache);
     BREND_FN(State, UpdateScene)(&self->state.cache, self->state.current);
 
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    if (C2VitaMJPipeSceneBegin(self)) return;
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
 #if defined(BREND_DRIVER_GL)
     {
         extern int g_wireframe_mode;
@@ -318,9 +358,17 @@ static void BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), sceneBegin)(br_renderer
 #endif
 
     self->has_begun = 1;
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaMJSceneBegin(self); /* MJ: scene GL setup and cache snapshot are complete */
+#endif
 }
 
 static void BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), sceneEnd)(br_renderer* self) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    if (C2VitaMJSceneEnd(self)) return; /* MJ: final FIFO operation and ownership join */
+    C2VitaMJDeferredTake(C2MJ_SCENE_SETUP);
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
 #if defined(BREND_DRIVER_GL)
     GLFlushTransparent(self);
     glDisable(GL_CULL_FACE);
@@ -387,6 +435,9 @@ static void BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), sceneEnd)(br_renderer* 
 static void BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), free)(br_object* _self) {
     br_renderer* self = (br_renderer*)_self;
 
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaMJShutdown();
+#endif
 #if defined(BREND_DRIVER_GL)
     GLFreeTransparent(self);
 #endif
@@ -420,6 +471,9 @@ static int BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), space)(br_object* self) 
 }
 
 static struct br_tv_template* BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), templateQuery)(br_object* _self) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaMJBarrier(); /* MJ: owner/lifetime barrier */
+#endif
     br_renderer* self = (br_renderer*)_self;
 
     if (self->device->templates.rendererTemplate == NULL) {
@@ -694,6 +748,9 @@ static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), statePop)(br_render
 
 static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), stateSave)(br_renderer* self, br_renderer_state_stored* save, br_uint_32 mask) {
     BREND_FN(State, Copy)(&save->state, self->state.current, mask);
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2StoredStateChanged(save);
+#endif
     return BRE_OK;
 }
 
@@ -781,10 +838,16 @@ static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), viewDistance)(br_re
 }
 
 static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), flush)(br_renderer* self, br_boolean wait) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    if (wait) C2VitaMJBarrier(); /* MJ: synchronous completion, no transparent flush */
+#endif
     return BRE_OK;
 }
 
 static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), synchronise)(br_renderer* self, br_token sync_type, br_boolean block) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaMJBarrier();
+#endif
     return BRE_UNSUPPORTED;
 }
 
@@ -798,6 +861,10 @@ static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), stateQueryPerforman
 }
 
 static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), frameBegin)(br_renderer* self) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    if (C2VitaModelJobsEnabled != 3) C2VitaMJEnd();
+    C2VitaMJDeferredTake(C2MJ_FRAME_START);
+#endif
 #if defined(BREND_DRIVER_GL)
     /* The sky/horizon dome is positioned at sky_distance = yon_z - 1 (see MungeSkyModel),
      * i.e. right on the far clip plane. At certain camera pitch/yaw angles a thin strip of
@@ -815,10 +882,16 @@ static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), frameBegin)(br_rend
 }
 
 static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), frameEnd)(br_renderer* self) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    if (C2VitaModelJobsEnabled != 3) C2VitaMJEnd();
+#endif
     return BRE_OK;
 }
 
 static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_renderer), focusLossBegin)(br_renderer* self) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaMJSuspend();
+#endif
     return BRE_OK;
 }
 

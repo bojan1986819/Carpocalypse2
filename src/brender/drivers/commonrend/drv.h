@@ -68,6 +68,25 @@ extern "C" {
 /* SDL3 GPU has no assert helpers yet. */
 #endif
 #include "devclut.h"
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+/* File-scope tags: GCC C11 must not introduce prototype-scope struct types. */
+struct br_geometry_v1_model;
+struct br_geometry_stored;
+struct br_renderer;
+struct br_renderer_state_stored;
+struct v11model;
+int C2VitaMJEmitPrepared(struct br_geometry_v1_model*, struct br_renderer*,
+    struct v11model*, struct br_renderer_state_stored*, br_token);
+br_error C2VitaMJExecutePrepared(struct br_geometry_v1_model*, struct br_renderer*,
+    struct v11model*, struct br_renderer_state_stored*, br_token);
+br_error C2VitaMJSmokeInline(struct br_geometry_v1_model*, struct br_renderer*,
+    struct v11model*, struct br_renderer_state_stored*, br_token);
+br_error C2VitaMJRenderStored(struct br_geometry_stored*, struct br_renderer*, struct br_renderer_state_stored*);
+struct br_renderer* C2VitaMJCacheRenderer(struct br_renderer*);
+int C2VitaMJPipeSceneBegin(struct br_renderer*);
+void C2VitaMJPipeSceneGL(struct br_renderer*, unsigned, const int*, int);
+extern br_scalar C2VitaMJWorkerDepthOffset; /* mode 4 per-job scalar; consumer only */
+#endif
 /* clang-format on */
 /*
  * Macros that expand to the first two arguments of a template entry
@@ -83,6 +102,10 @@ extern "C" {
 
 #include "drv_ip.h"
 
+#endif
+
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+#include "../glrend/vita_state.h"
 #endif
 
 #ifdef __cplusplus

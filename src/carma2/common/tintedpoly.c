@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "sdl3/vita_modeljobs.h"
+#endif
 /*
  * Tinted polygon system (ported from tinted.c — real implementation).
  */
@@ -224,7 +227,7 @@ int C2_HOOK_FASTCALL CreateTintedPoly(int x0, int y0, int width, int height, int
             gTintedPolys[tintedIndex].material->colour_map = map;
             BrMaterialUpdate(gTintedPolys[tintedIndex].material, BR_MATU_ALL);
 
-            map = BrMapFind("firepall");
+            map = BrMapFind("firepal1");
             for (i = 0; i < 256; i++) {
                 gTintedPolys[tintedIndex].colours[i] = BrPixelmapPixelGet(map, 0, i);
             }
@@ -324,6 +327,7 @@ int C2_HOOK_FASTCALL CreateTintedPoly(int x0, int y0, int width, int height, int
                 gTintedPolys[tintedIndex].model->faces[i].material = gTintedPolys[tintedIndex].material;
             }
             gTintedPolys[tintedIndex].actor->model = gTintedPolys[tintedIndex].model;
+            BrModelAdd(gTintedPolys[tintedIndex].model);
             gTintedPolys[tintedIndex].material->colour = arg1;
             {
                 static br_token_value extra_prims[2] = {
@@ -623,6 +627,19 @@ void C2_HOOK_FASTCALL TurnTintedPolyOff(int pTintedIndex) {
     }
 }
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+int C2TintedPolysVisible(void) {
+    int i;
+
+    for (i = 0; i < (int)CARPOCALYPSE2_ASIZE(gTintedPolys); i++) {
+        if (gTintedPolys[i].actor != NULL && gTintedPolys[i].actor->render_style != BR_RSTYLE_NONE) {
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
+
 // FUNCTION: CARMA2_HW 0x004d8290
 void C2_HOOK_FASTCALL RenderTintedPolys(void) {
 #if !defined(CARPOCALYPSE2_MATCHING) && defined(CARPOCALYPSE2_PLATFORM_SDL3)
@@ -638,10 +655,16 @@ void C2_HOOK_FASTCALL RenderTintedPolys(void) {
     }
     if (any && all_full) {
         old_world = PDSetWorldRendering(1);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        C2VitaMJDeferredTake(C2MJ_TINT_SCENE_BEGIN);
+#endif
         BrZbsSceneRender(gTintedPolyCamera, gTintedPolyCamera, gBack_screen, gDepth_buffer);
         PDSetWorldRendering(old_world);
         return;
     }
+#endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJDeferredTake(C2MJ_TINT_SCENE_BEGIN);
 #endif
     BrZbsSceneRender(gTintedPolyCamera, gTintedPolyCamera, gBack_screen, gDepth_buffer);
 }

@@ -1018,7 +1018,7 @@ void C2_HOOK_FASTCALL CreatePolyFont(const char* pName, int pSize, int pIndex) {
                              * modulation (texel * border colour / 255) */
                             r = (int)((((tl->r * (1-fx) + tr->r * fx) * (1-fy)) + ((bl->r * (1-fx) + br->r * fx) * fy)) * ((v >> 8 & 0xF) * 17) / 255.f);
                             g = (int)((((tl->g * (1-fx) + tr->g * fx) * (1-fy)) + ((bl->g * (1-fx) + br->g * fx) * fy)) * ((v >> 4 & 0xF) * 17) / 255.f);
-                            b = (int)((((tl->b * (1-fx) + br->b * fx) * (1-fy)) + ((bl->b * (1-fx) + br->b * fx) * fy)) * ((v & 0xF) * 17) / 255.f);
+                            b = (int)((((tl->b * (1-fx) + tr->b * fx) * (1-fy)) + ((bl->b * (1-fx) + br->b * fx) * fy)) * ((v & 0xF) * 17) / 255.f);
                             if (r > 255) r = 255;
                             if (g > 255) g = 255;
                             if (b > 255) b = 255;
@@ -1216,6 +1216,11 @@ br_material* C2_HOOK_FASTCALL GetPolyFontMaterial(int pFont_index, char pChar) {
     br_scalar factor;
     tU8 uchar;
     int fontchar;
+#if defined(__vita__) || defined(C2_GLYPH_BATCH)
+    /* the pool slot of every glyph's material; stale: changed without telling the driver */
+    static tU8 material_slot[CARPOCALYPSE2_ASIZE(gPoly_fonts)][256];
+    static int stale[CARPOCALYPSE2_ASIZE(gPoly_font_materials)];
+#endif
 
     C2_HOOK_BUG_ON(sizeof(tPolyFont) != 0x1c68);
     C2_HOOK_BUG_ON(sizeof(tPolyFontGlyph) != 0x1c);
@@ -1225,6 +1230,13 @@ br_material* C2_HOOK_FASTCALL GetPolyFontMaterial(int pFont_index, char pChar) {
     material = gPoly_fonts[pFont_index].glyphs[uchar].material;
     if (material != NULL && (((uintptr_t)material->user) & 0xffff) == fontchar) {
         material->user = (void*)(uintptr_t)(fontchar + (polyFontMaterialCounter << 16));
+#if defined(__vita__) || defined(C2_GLYPH_BATCH)
+        if (stale[material_slot[pFont_index][uchar]] && !C2VitaGlyphCopies) {
+            stale[material_slot[pFont_index][uchar]] = 0;
+            C2VitaTextBatchFlush();
+            BrMaterialUpdate(material, BR_MATU_ALL);
+        }
+#endif
         return material;
     }
     // Find "oldest" material, and re-use
@@ -1240,7 +1252,12 @@ br_material* C2_HOOK_FASTCALL GetPolyFontMaterial(int pFont_index, char pChar) {
         }
     }
 #if defined(__vita__) || defined(C2_GLYPH_BATCH)
-    C2VitaTextBatchFlush();
+    C2VitaTextCost.recycled++;
+    material_slot[pFont_index][uchar] = (tU8)currentPolyFontMaterialIdx;
+    stale[currentPolyFontMaterialIdx] = C2VitaGlyphCopies;
+    if (!C2VitaGlyphCopies) {
+        C2VitaTextBatchFlush();
+    }
 #endif
     gPoly_fonts[pFont_index].glyphs[uchar].material = material;
     material->colour_map = gTexture_maps[gPoly_fonts[pFont_index].glyphs[uchar].index];
@@ -1250,6 +1267,11 @@ br_material* C2_HOOK_FASTCALL GetPolyFontMaterial(int pFont_index, char pChar) {
     material->map_transform.m[2][0] = gPoly_fonts[pFont_index].glyphs[uchar].texCoord.v[0];
     material->map_transform.m[2][1] = gPoly_fonts[pFont_index].glyphs[uchar].texCoord.v[1];
     material->extra_prim = NULL;
+#if defined(__vita__) || defined(C2_GLYPH_BATCH)
+    if (C2VitaGlyphCopies) {
+        return material;
+    }
+#endif
     BrMaterialUpdate(material, BR_MATU_ALL);
     return material;
 #endif
@@ -1325,8 +1347,14 @@ void C2_HOOK_FASTCALL PolyFontText(const char *pText, int pX, int pY, int pFont,
     }
 
     text_len = strlen(pText);
+#ifdef __vita__
+    if (!pRender && C2VitaGlyphStringReplay(gString_root_actor, pText, pX, pY, pFont)) {
+        return;
+    }
+#endif
 #if defined(__vita__) || defined(C2_GLYPH_BATCH)
     {
+        unsigned long long t0 = C2VitaNowNS();
         C2VitaGlyphStringBegin();
 #else
     if (gCount_polyfont_glyph_actors + text_len < (int)CARPOCALYPSE2_ASIZE(gPolyfont_glyph_actors)) {
@@ -1346,8 +1374,10 @@ void C2_HOOK_FASTCALL PolyFontText(const char *pText, int pX, int pY, int pFont,
             }
             if (gPoly_fonts[pFont].glyphs[c].used) {
 #if defined(__vita__) || defined(C2_GLYPH_BATCH)
+                C2VitaGlyphCopies = C2VitaGlyphCopyOn();
                 C2VitaGlyphSubmit(gString_root_actor, gPoly_fonts[pFont].glyphs[c].model,
                     GetPolyFontMaterial(pFont, c), draw_x, (float)draw_y);
+                C2VitaGlyphCopies = 0;
 #else
                 gPolyfont_glyph_actors[gCount_polyfont_glyph_actors]->model = gPoly_fonts[pFont].glyphs[c].model;
                 gPolyfont_glyph_actors[gCount_polyfont_glyph_actors]->material = GetPolyFontMaterial(pFont, c);
@@ -1362,6 +1392,11 @@ void C2_HOOK_FASTCALL PolyFontText(const char *pText, int pX, int pY, int pFont,
         }
 #if defined(__vita__) || defined(C2_GLYPH_BATCH)
         C2VitaGlyphStringEnd();
+        C2VitaTextCost.layout_ns += C2VitaNowNS() - t0;
+        C2VitaTextCost.glyphs += text_len;
+#endif
+#ifdef __vita__
+        C2VitaGlyphStringRecordEnd();
 #endif
         if (pRender) {
             int original_origin_x;
@@ -1796,7 +1831,7 @@ int C2_HOOK_FASTCALL DRTextCleverWidth(const tDR_font* pFont, const char* pText)
         tU8 c;
         c = pText[i];
         if ((tS8)c < 0) {
-            polyfont = gDRFont_to_polyfont_mapping[gFonts[-c].id];
+            polyfont = gDRFont_to_polyfont_mapping[gFonts[-(tS8)c].id];
         } else {
             int inter;
             inter = 0;

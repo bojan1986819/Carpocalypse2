@@ -10,8 +10,8 @@
  * state its predecessors left. The frame swap is queued as a callback; the main thread can be at
  * most one frame ahead of the render thread.
  *
- * glGetError does not wait: the render thread checks for errors after each command and keeps the
- * first one it sees, which glGetError returns (it only feeds diagnostics). */
+ * glGetError does not wait: with C2_TEST_GLQ_DIAGNOSTICS enabled the render thread checks after
+ * each command and keeps the first error for glGetError (diagnostics only, default off). */
 #include "vita_glqueue.h"
 
 #include <SDL3/SDL.h>
@@ -31,6 +31,8 @@
 #endif
 
 extern void C2VitaLog(const char* format, ...);
+extern void C2VitaDriverStateInvalidate(void);
+extern void C2VitaDriverStateFrameReset(void);
 
 #define QUEUE_BYTES (4u * 1024u * 1024u)
 #define QUEUE_MAX_PAYLOAD (256u * 1024u)
@@ -60,6 +62,7 @@ enum {
     OP_DELETE_BUFFERS, OP_DELETE_TEXTURES, OP_DELETE_VERTEX_ARRAYS, OP_DELETE_FRAMEBUFFERS,
     OP_ENABLE_VERTEX_ATTRIB_ARRAY, OP_VERTEX_ATTRIB_POINTER,
     OP_TEX_SUB_IMAGE_2D, OP_BLIT_FRAMEBUFFER, OP_CLEAR_DEPTH,
+    OP_FAST_TEXTURE_DRAW,
     OP_COUNT
 };
 
@@ -146,15 +149,16 @@ static PFNGLVIEWPORTPROC o_glViewport;
 /* ---- queue state ---- */
 
 static uint8_t* gRing;
-static _Atomic uint32_t gHead;            /* bytes published by the main thread (monotonic) */
-static _Atomic uint32_t gTail;            /* bytes executed by the render thread (monotonic) */
-static _Atomic int gConsumer_sleeping;
-static _Atomic int gProducer_waiting;     /* main thread waits for ring space or a drained queue */
-static _Atomic int gStop;
-static _Atomic int gActive;
-static _Atomic uint32_t gError;           /* first GL error seen by the render thread */
-static _Atomic uint32_t gFrames_done;     /* swap callbacks executed */
-static uint32_t gFrames_queued;
+/* No two queue atomics share a 32-byte Cortex-A9 cache line (producer vs consumer writes). */
+_Alignas(32) static _Atomic uint32_t gHead;            /* bytes published by the main thread (monotonic) */
+_Alignas(32) static _Atomic uint32_t gTail;            /* bytes executed by the render thread (monotonic) */
+_Alignas(32) static _Atomic int gConsumer_sleeping;
+_Alignas(32) static _Atomic int gProducer_waiting;     /* main thread waits for ring space or a drained queue */
+_Alignas(32) static _Atomic int gStop;
+_Alignas(32) static _Atomic int gActive;
+_Alignas(32) static _Atomic uint32_t gError;           /* first GL error seen by the render thread */
+_Alignas(32) static _Atomic uint32_t gFrames_done;     /* swap callbacks executed */
+_Alignas(32) static uint32_t gFrames_queued;
 static SDL_Semaphore* gWork;
 static SDL_Semaphore* gProgress;
 static SDL_Thread* gThread;
@@ -166,17 +170,38 @@ static int gDedup = 1;
 /* Without the render thread the same mirror drops redundant state calls before they reach
  * vita_gl.c and vitaGL (set per frame by C2VitaGLQueueDirectFrame; main thread only). */
 static int gDirect_mirror;
+static int gDiagnostics;                 /* immutable while the worker runs */
+static int gFast_texture_ready;          /* producer: last command was an indexed triangle draw */
+static unsigned gStat_fast_texture;
+_Alignas(32) static _Atomic unsigned gStat_fast_fallbacks;
+_Alignas(32) static _Atomic unsigned gStat_unexpected_threads;
+_Alignas(32) static _Atomic unsigned gQueue_generation;
+static uint64_t gProducer_thread_id;     /* published by gActive; fixed for this queue lifetime */
+typedef struct {
+    unsigned generation;
+    int role;                           /* 1 producer, 2 render, 3 unexpected */
+} tQueue_thread;
+/* VitaSDK's emutls can use process-global storage without gthreads (see sdl3_casefix.c).
+ * A shared role cache makes the worker look like the producer and drain its own queue. */
+static SDL_TLSID gThread_context;
 
 /* statistics: main thread counters are plain, render thread ones atomic */
 static uint64_t gStat_queued, gStat_syncs, gStat_sync_wait_ns, gStat_space_wait_ns, gStat_frame_wait_ns;
 static uint32_t gStat_sync_by[96];
-static _Atomic uint64_t gStat_worker_busy_ns;
+_Alignas(32) static _Atomic uint64_t gStat_worker_busy_ns;
+/* never reset: totals for the benchmark (C2VitaGLQueueTotals) */
+static uint64_t gTot_queued, gTot_syncs, gTot_sync_wait_ns, gTot_space_wait_ns, gTot_frame_wait_ns;
+static _Atomic uint64_t gTot_worker_busy_ns;
+void C2VitaGLQueueTotals(unsigned long long pOut[6]) {
+    pOut[0] = gTot_queued; pOut[1] = gTot_syncs; pOut[2] = gTot_sync_wait_ns / 1000; pOut[3] = gTot_space_wait_ns / 1000;
+    pOut[4] = gTot_frame_wait_ns / 1000; pOut[5] = atomic_load(&gTot_worker_busy_ns) / 1000;
+}
 
 /* The render thread itself calls wrapped entry points too: the adapters compile shader variants
  * lazily while a draw is replayed (glCreateShader, glGetUniformLocation, ...). Those must run
  * straight through; queueing or draining from the render thread would wait for itself (the 00.58
  * menu hang). */
-static _Atomic uint64_t gRender_thread_id;
+_Alignas(32) static _Atomic uint64_t gRender_thread_id;
 
 static uint64_t CurrentThreadId(void) {
 #ifdef __vita__
@@ -186,8 +211,42 @@ static uint64_t CurrentThreadId(void) {
 #endif
 }
 
-static int IsMainThreadWork(void) {
-    return atomic_load(&gActive) != 0 && CurrentThreadId() != atomic_load(&gRender_thread_id);
+static __attribute__((noinline)) int IsQueueThreadWork(void) {
+    tQueue_thread uncached = {0, 0};
+    tQueue_thread* context;
+    unsigned generation;
+    if (!atomic_load_explicit(&gActive, memory_order_acquire)) return 0;
+    context = SDL_GetTLS(&gThread_context);
+    if (context == NULL) {
+        context = SDL_malloc(sizeof(*context));
+        if (context != NULL) {
+            *context = uncached;
+            if (!SDL_SetTLS(&gThread_context, context, SDL_free)) {
+                SDL_free(context);
+                context = NULL;
+            }
+        }
+        /* Allocation/TLS failure must still classify this caller correctly. */
+        if (context == NULL) context = &uncached;
+    }
+    /* One kernel ID lookup per thread per queue lifetime; restarts invalidate the TLS cache. */
+    generation = atomic_load_explicit(&gQueue_generation, memory_order_relaxed);
+    if (context->role == 0 || context->generation != generation) {
+        uint64_t id = CurrentThreadId();
+        context->role = id == gProducer_thread_id ? 1
+            : id == atomic_load(&gRender_thread_id) ? 2 : 3;
+        context->generation = generation;
+    }
+    if (context->role == 3) {
+        /* The ring and mirror require exactly one producer. Count violations; this is not
+         * support for concurrent GL callers. Render-thread reentrant calls run directly. */
+        atomic_fetch_add_explicit(&gStat_unexpected_threads, 1, memory_order_relaxed);
+    }
+    return context->role != 2;
+}
+/* The queue is off by default: 3800 calls a frame then end at this load. */
+static inline int IsMainThreadWork(void) {
+    return atomic_load_explicit(&gActive, memory_order_acquire) && IsQueueThreadWork();
 }
 
 static void WakeConsumer(void) {
@@ -197,8 +256,8 @@ static void WakeConsumer(void) {
 }
 
 /* render thread progress, for the stall diagnostics below */
-static _Atomic uint32_t gWorker_op;
-static _Atomic uint32_t gWorker_done;
+_Alignas(32) static _Atomic uint32_t gWorker_op;
+_Alignas(32) static _Atomic uint32_t gWorker_done;
 
 /* The main thread has been waiting for the render thread since pStart: from 2 s on, log what the
  * render thread is doing every 2 s; after 15 s crash on purpose so the system writes a core dump
@@ -280,6 +339,7 @@ static uint8_t* Reserve(uint32_t bytes) {
                 SDL_WaitSemaphoreTimeout(gProgress, 5);
             }
             gStat_space_wait_ns += SDL_GetTicksNS() - start;
+            gTot_space_wait_ns += SDL_GetTicksNS() - start;
             WaitCheck("ring space", wait_start, &next_log);
         }
     }
@@ -288,6 +348,7 @@ static uint8_t* Reserve(uint32_t bytes) {
 static void Publish(uint32_t bytes) {
     gLocal_head += bytes;
     gStat_queued++;
+    gTot_queued++;
     if (gLocal_head - atomic_load_explicit(&gHead, memory_order_relaxed) >= PUBLISH_BYTES) {
         Flush();
     }
@@ -302,6 +363,7 @@ static tArg* Begin(uint32_t op, int nargs, uint32_t payload, uint32_t* bytes_out
     tCommand_header* h = (tCommand_header*)Reserve(bytes);
     h->op = op;
     h->size = bytes;
+    gFast_texture_ready = 0; /* any intervening command requires a full draw first */
     *bytes_out = bytes;
     return (tArg*)(h + 1);
 }
@@ -340,6 +402,7 @@ static void Drain(void) {
     }
     if (start != 0) {
         gStat_sync_wait_ns += SDL_GetTicksNS() - start;
+        gTot_sync_wait_ns += SDL_GetTicksNS() - start;
     }
 }
 
@@ -347,7 +410,9 @@ static void SyncFor(int which) {
     if (!IsMainThreadWork()) {
         return;
     }
+    gFast_texture_ready = 0; /* a direct call after draining may change draw state */
     gStat_syncs++;
+    gTot_syncs++;
     if (which >= 0 && which < (int)(sizeof(gStat_sync_by) / sizeof(gStat_sync_by[0]))) {
         gStat_sync_by[which]++;
     }
@@ -366,6 +431,10 @@ static void Execute(const tCommand_header* h) {
     switch (h->op) {
     case OP_CALLBACK:
         ((void (*)(void*))a[0].p)((void*)a[1].p);
+        break;
+    case OP_FAST_TEXTURE_DRAW:
+        if (((tC2VitaGLTextureDraw)a[0].p)((unsigned)a[1].u, (int)a[2].i, a[3].p, (int)a[4].i, (int)a[5].i))
+            atomic_fetch_add_explicit(&gStat_fast_fallbacks, 1, memory_order_relaxed);
         break;
     case OP_ACTIVE_TEXTURE: o_glActiveTexture((GLenum)a[0].u); break;
     case OP_BIND_BUFFER: o_glBindBuffer((GLenum)a[0].u, (GLuint)a[1].u); break;
@@ -422,7 +491,7 @@ static void Execute(const tCommand_header* h) {
     default:
         break;
     }
-    if (h->op != OP_CALLBACK && o_glGetError != NULL) {
+    if (gDiagnostics && h->op != OP_CALLBACK && o_glGetError != NULL) {
         GLenum e = o_glGetError();
         uint32_t none = GL_NO_ERROR;
         if (e != GL_NO_ERROR) {
@@ -467,9 +536,9 @@ static int SDLCALL RenderThreadMain(void* unused) {
                 const tCommand_header* h = (const tCommand_header*)(gRing + tail % QUEUE_BYTES);
                 uint32_t size = h->size;
                 if (h->op != OP_WRAP) {
-                    atomic_store_explicit(&gWorker_op, h->op, memory_order_relaxed);
+                    if (gDiagnostics) atomic_store_explicit(&gWorker_op, h->op, memory_order_relaxed);
                     Execute(h);
-                    atomic_fetch_add_explicit(&gWorker_done, 1, memory_order_relaxed);
+                    if (gDiagnostics) atomic_fetch_add_explicit(&gWorker_done, 1, memory_order_relaxed);
                 }
                 tail += size;
                 /* progress is published every 32 commands, at the end of the batch and whenever
@@ -483,6 +552,7 @@ static int SDLCALL RenderThreadMain(void* unused) {
                 }
             }
             atomic_fetch_add(&gStat_worker_busy_ns, SDL_GetTicksNS() - start);
+            atomic_fetch_add(&gTot_worker_busy_ns, SDL_GetTicksNS() - start);
         }
     }
 }
@@ -505,6 +575,16 @@ int C2VitaGLQueueStart(void) {
     gLocal_head = 0;
     gTail_seen = 0;
     atomic_store(&gStop, 0);
+    atomic_store(&gError, GL_NO_ERROR);
+    atomic_store(&gRender_thread_id, 0);
+    atomic_store(&gWorker_op, 0);
+    atomic_store(&gWorker_done, 0);
+    gDiagnostics = getenv("C2_TEST_GLQ_DIAGNOSTICS") != NULL
+        || getenv("C2_TEST_MIRRORCHECK") != NULL || getenv("C2_TEST_GLPROF") != NULL
+        || getenv("C2_TEST_DRAWPROF") != NULL;
+    gProducer_thread_id = CurrentThreadId();
+    atomic_fetch_add_explicit(&gQueue_generation, 1, memory_order_relaxed);
+    gDirect_mirror = 0; /* worker reentrant calls must never touch the producer mirror */
 #ifdef __vita__
     {
         /* vitaGL (shader compilation, GXM scene setup) needs far more stack than SDL's default */
@@ -523,6 +603,7 @@ int C2VitaGLQueueStart(void) {
         return 0;
     }
     gFrames_queued = atomic_load(&gFrames_done);
+    C2VitaDriverStateInvalidate();
     MirrorReset();
     gDedup = getenv("C2_TEST_NODEDUP") == NULL;
     atomic_store(&gActive, 1);
@@ -546,6 +627,7 @@ void C2VitaGLQueueStop(void) {
     SDL_SignalSemaphore(gWork);
     SDL_WaitThread(gThread, NULL);
     gThread = NULL;
+    C2VitaDriverStateInvalidate();
 }
 
 int C2VitaGLQueueActive(void) {
@@ -553,7 +635,9 @@ int C2VitaGLQueueActive(void) {
 }
 
 void C2VitaGLQueueCall(void (*pFunction)(void*), void* pArgument) {
-    if (!IsMainThreadWork()) {
+    int producer = IsMainThreadWork();
+    if (producer || !atomic_load(&gActive)) C2VitaDriverStateInvalidate();
+    if (!producer) {
         pFunction(pArgument);
         return;
     }
@@ -584,6 +668,7 @@ void C2VitaGLQueueFrame(void (*pSwap)(void*), void* pArgument) {
             WaitCheck("frame", start, &next_log);
         }
         gStat_frame_wait_ns += SDL_GetTicksNS() - start;
+        gTot_frame_wait_ns += SDL_GetTicksNS() - start;
     }
     QUEUE2(OP_CALLBACK, P((const void*)pSwap), P(pArgument));
     QUEUE2(OP_CALLBACK, P((const void*)CountFrameDone), P(NULL));
@@ -609,11 +694,14 @@ void C2VitaGLQueueFrameLog(unsigned int pFrame) {
             at += SDL_snprintf(by + at, sizeof(by) - at, " %s=%u", names[i], gStat_sync_by[i]);
         }
     }
-    C2VitaLog("VITA GLQ frame=%u queued=%llu syncs=%llu sync_wait_us=%llu space_wait_us=%llu frame_wait_us=%llu worker_busy_us=%llu syncs_by:%s\n",
+    C2VitaLog("VITA GLQ frame=%u queued=%llu syncs=%llu sync_wait_us=%llu space_wait_us=%llu frame_wait_us=%llu worker_busy_us=%llu fast_texture=%u fast_fallbacks=%u unexpected_threads=%u syncs_by:%s\n",
         pFrame, (unsigned long long)gStat_queued, (unsigned long long)gStat_syncs,
         (unsigned long long)(gStat_sync_wait_ns / 1000), (unsigned long long)(gStat_space_wait_ns / 1000),
         (unsigned long long)(gStat_frame_wait_ns / 1000),
-        (unsigned long long)(atomic_exchange(&gStat_worker_busy_ns, 0) / 1000), by);
+        (unsigned long long)(atomic_exchange(&gStat_worker_busy_ns, 0) / 1000), gStat_fast_texture,
+        atomic_exchange_explicit(&gStat_fast_fallbacks, 0, memory_order_relaxed),
+        atomic_exchange_explicit(&gStat_unexpected_threads, 0, memory_order_relaxed), by);
+    gStat_fast_texture = 0;
     gStat_queued = gStat_syncs = gStat_sync_wait_ns = gStat_space_wait_ns = gStat_frame_wait_ns = 0;
     memset(gStat_sync_by, 0, sizeof(gStat_sync_by));
 }
@@ -645,6 +733,7 @@ static uint32_t gMirror_hits, gMirror_misses, gMirror_mismatches;
 /* Bindings and fixed-function state are forgotten; texture parameters are kept (only the
  * wrapped glTexParameter* and glDeleteTextures change them). */
 static void MirrorForget(void) {
+    gFast_texture_ready = 0;
     memset(gMirror, 0, sizeof(gMirror));
 }
 
@@ -752,6 +841,39 @@ static int MirrorTexParamKnown(GLenum pTarget, GLenum pName, GLint pValue) {
     }
     slot = MirrorTexSlot((GLuint)tex, 0);
     return slot >= 0 && (gMirror_tex[slot].valid_mask & (1u << p)) && gMirror_tex[slot].p[p] == pValue;
+}
+
+/* A texture-only draw leaves all non-texture state of the previous draw intact. */
+int C2VitaGLQueueFastTextureDraw(unsigned int texture, int count, const void* offset, tC2VitaGLTextureDraw pDraw) {
+    GLint last, min, mag;
+    int slot;
+    uint32_t bytes;
+    tArg* a;
+    if (!IsMainThreadWork() || !gFast_texture_ready || pDraw == NULL || texture == 0 || count <= 0
+            || !gMirror[M_ACTIVE_UNIT].valid || gMirror[M_ACTIVE_UNIT].v.i[0] != 0
+            || !gMirror[M_VAO].valid || gMirror[M_VAO].v.i[0] == 0) return 0;
+    last = MirrorBoundTexture();
+    if (last <= 0) return 0;
+    slot = MirrorTexSlot((GLuint)last, 0);
+    if (slot < 0 || (gMirror_tex[slot].valid_mask & 3) != 3) return 0;
+    min = gMirror_tex[slot].p[0];
+    mag = gMirror_tex[slot].p[1];
+    /* Predict exactly the binding and filter changes the worker will make. Other parameters
+     * of the destination texture stay intact. A full table merely leaves its filters unknown. */
+    MirrorSet(M_TEX0, (GLint)texture, 0, 0, 0);
+    MirrorTexParamSet(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
+    MirrorTexParamSet(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
+    a = Begin(OP_FAST_TEXTURE_DRAW, 6, 0, &bytes);
+    a[0] = P((const void*)pDraw);
+    a[1] = U(texture);
+    a[2] = I(count);
+    a[3] = P(offset);
+    a[4] = I(min);
+    a[5] = I(mag);
+    Publish(bytes);
+    gFast_texture_ready = 1;
+    ++gStat_fast_texture;
+    return 1;
 }
 
 /* Answers glGetIntegerv/Booleanv/Floatv-style queries from the mirror: count values, or 0. */
@@ -880,13 +1002,18 @@ static void Profile(uint32_t pCat, const void* pCaller) {
 
 /* Test draw profiler (C2_TEST_DRAWPROF): draw groups per model name. */
 #define DRAWPROF_SLOTS 256
-static struct { const char* name; uint32_t groups; } gDrawprof[3][DRAWPROF_SLOTS]; /* [0] draw groups, [1] refill kB, [2] model actors walked */
+static struct { const char* name; uint32_t groups; } gDrawprof[4][DRAWPROF_SLOTS]; /* [0] draw groups, [1] refill kB, [2] model actors walked, [3] triangles */
 static int gDrawprof_on = -1;
-static uint32_t gDrawprof_total[3];
+static uint32_t gDrawprof_total[4];
+static unsigned gDrawprof_from, gDrawprof_to; /* C2_TEST_DRAWPROF=340-380: these benchmark frames only */
 static void NameProfile(int pKind, const char* pModel_name, uint32_t pWeight) {
     unsigned h, i;
     if (gDrawprof_on < 0) {
-        gDrawprof_on = getenv("C2_TEST_DRAWPROF") != NULL;
+        const char* range = getenv("C2_TEST_DRAWPROF");
+        gDrawprof_on = range != NULL;
+        if (range != NULL && sscanf(range, "%u-%u", &gDrawprof_from, &gDrawprof_to) == 2) {
+            gDrawprof_on = 0;
+        }
     }
     if (!gDrawprof_on) {
         return;
@@ -906,8 +1033,9 @@ static void NameProfile(int pKind, const char* pModel_name, uint32_t pWeight) {
     }
 }
 
-void C2VitaDrawProfile(const char* pModel_name) {
+void C2VitaDrawProfile(const char* pModel_name, unsigned pTriangles) {
     NameProfile(0, pModel_name, 1);
+    NameProfile(3, pModel_name, pTriangles);
 }
 
 /* model actors walked per frame, by actor (or model) name */
@@ -922,14 +1050,14 @@ void C2VitaRefreshProfile(unsigned pBytes) {
 }
 
 static void DrawProfileLog(unsigned int pFrames) {
-    static const char* const kinds[3] = { "groups", "refill_kB", "actors" };
+    static const char* const kinds[4] = { "groups", "refill_kB", "actors", "triangles" };
     int n, k;
     if (gDrawprof_on != 1) {
         return;
     }
-    for (k = 0; k < 3; k++) {
+    for (k = 0; k < 4; k++) {
         C2VitaLog("VITA DRAWPROF frames=%u %s_per_frame=%u.%02u\n", pFrames, kinds[k], gDrawprof_total[k] / pFrames, gDrawprof_total[k] * 100 / pFrames % 100);
-        for (n = 0; n < 20; n++) {
+        for (n = 0; n < (gDrawprof_to != 0 ? 70 : 20); n++) {
             unsigned i, best = DRAWPROF_SLOTS;
             for (i = 0; i < DRAWPROF_SLOTS; i++) {
                 if (gDrawprof[k][i].groups != 0 && (best == DRAWPROF_SLOTS || gDrawprof[k][i].groups > gDrawprof[k][best].groups)) best = i;
@@ -944,13 +1072,26 @@ static void DrawProfileLog(unsigned int pFrames) {
     memset(gDrawprof_total, 0, sizeof(gDrawprof_total));
 }
 
+/* benchmark frame pFrame has ended */
+void C2VitaDrawProfileFrame(unsigned pFrame) {
+    if (gDrawprof_to == 0) {
+        return;
+    }
+    if (pFrame == gDrawprof_from) {
+        gDrawprof_on = 1;
+    } else if (pFrame == gDrawprof_to && gDrawprof_on == 1) {
+        DrawProfileLog(gDrawprof_to - gDrawprof_from);
+        gDrawprof_on = 0;
+    }
+}
+
 void C2VitaGLQueueProfileLog(unsigned int pFrames) {
     static const char* const names[] = {
         "other", "Get*", "Gen/Delete", "Tex(Sub)Image2D", "GenerateMipmap", "Shader/Program", "Framebuffer",
         "VertexAttrib", "BufferData(large)", "DrawElements(no VAO)", "Blit", "IsEnabled", "PolygonMode"
     };
     int n;
-    DrawProfileLog(pFrames);
+    if (gDrawprof_to == 0) DrawProfileLog(pFrames);
     if (gProf_on != 1) {
         return;
     }
@@ -1452,13 +1593,14 @@ static void APIENTRY q_glDrawElements(GLenum mode, GLsizei count, GLenum type, c
         return;
     }
     QUEUE4(OP_DRAW_ELEMENTS, U(mode), I(count), U(type), P(indices));
+    gFast_texture_ready = mode == GL_TRIANGLES && type == GL_UNSIGNED_SHORT && count > 0;
 }
 
 static GLenum APIENTRY q_glGetError(void) {
     if (!IsMainThreadWork()) {
         return o_glGetError();
     }
-    return (GLenum)atomic_exchange(&gError, GL_NO_ERROR);
+    return gDiagnostics ? (GLenum)atomic_exchange(&gError, GL_NO_ERROR) : GL_NO_ERROR;
 }
 
 void* C2VitaGLQueueWrap(const char* pName, void* pOriginal) {
@@ -1496,6 +1638,7 @@ void* C2VitaGLQueueWrap(const char* pName, void* pOriginal) {
 /* Called at every frame swap on the main thread: the swap and the loading screen use vitaGL directly,
  * so without the render thread the mirror starts every frame unknown. */
 void C2VitaGLQueueDirectFrame(void) {
+    C2VitaDriverStateFrameReset();
     extern int C2VitaABFeature(const char* pFeature, int pDefault);
     if (atomic_load(&gActive)) {
         gDirect_mirror = 0;

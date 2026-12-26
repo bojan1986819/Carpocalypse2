@@ -1,4 +1,10 @@
 #include "network.h"
+#ifndef CARPOCALYPSE2_MATCHING
+#include "phil.h"
+
+int gC2_net_received_length;
+tNet_message* gC2_net_received_message;
+#endif
 
 #include "controls.h"
 #include "car.h"
@@ -51,7 +57,6 @@
 #include <stdlib.h>
 #include <limits.h>
 
-extern int gUNK_0075bc24;
 extern void C2_HOOK_FASTCALL FUN_0049e100(int pPlayer_index);
 extern char* gCurrent_palette_pixels;
 extern void C2_HOOK_FASTCALL FadePaletteDown(void);
@@ -203,12 +208,6 @@ int gINT_00690234;
 
 // GLOBAL: CARMA2_HW 0x00690240
 tNet_game_player_info gReceived_net_player_list[12];
-
-// GLOBAL: CARMA2_HW 0x00762430
-int gINT_00762430;
-
-// GLOBAL: CARMA2_HW 0x00763088
-int gINT_00763088[48];
 
 // GLOBAL: CARMA2_HW 0x0068d968
 int gINT_0068d968;
@@ -823,6 +822,52 @@ tNet_message* C2_HOOK_FASTCALL NetGetNextMessage(tNet_game_details* pDetails, vo
 }
 #pragma auto_inline(on)
 
+#ifndef CARPOCALYPSE2_MATCHING
+extern int gMax_count_non_cars; /* length of non_car_list; numbers are not reused, so not count_non_cars */
+/* The shortest possible chunk of each type: a shorter one would be read past its end. */
+static int C2NetMinimumChunkSize(tU8 pType) {
+    switch (pType) {
+    case 0x05: /* sizes that depend on the contents */
+    case 0x2e:
+        return NetGetContentsSize(pType, 0);
+    case 0x10:
+        return 0x34;
+    case 0x11:
+        return 0x12;
+    case 0x1a:
+        return 8;
+    case 0x27:
+        return 0x22;
+    case 0x29:
+        return 0x16;
+    case 0x2a:
+    case 0x31:
+        return 0x0c;
+    default:
+        if (pType > 0x33) {
+            return 2; /* 0xff: a chunk to skip */
+        }
+        return NetGetContentsSize(pType, 0);
+    }
+}
+
+/* A player record from another machine: its pointers mean nothing here, its text and indices may be wrong. */
+static void C2NetCleanPlayer(tNet_game_player_info* pPlayer, int pIndex) {
+    pPlayer->player_name[sizeof(pPlayer->player_name) - 1] = '\0';
+    pPlayer->car = NULL;
+    pPlayer->field_0xcc = NULL;
+    if (pPlayer->opponent_list_index < 0 || pPlayer->opponent_list_index >= (int)CARPOCALYPSE2_ASIZE(gNet_players)) {
+        pPlayer->opponent_list_index = pIndex;
+    }
+    if (pPlayer->grid_index < 0 || pPlayer->grid_index >= (int)CARPOCALYPSE2_ASIZE(gNet_players)) {
+        pPlayer->grid_index = pIndex;
+    }
+    if (pPlayer->next_car_index >= gNumber_of_racers) {
+        pPlayer->next_car_index = -1;
+    }
+}
+#endif
+
 // C2PORT-NONMATCHING: best 22.15% | difftest PASS 2000 trials (spec difftest/specs/004a0260_ReceivedMessage.json) | reason vc5-register-stack-layout
 // FUNCTION: CARMA2_HW 0x004a0260
 void C2_HOOK_FASTCALL ReceivedMessage(tNet_message* pMessage, void* pSender_address, tU32 pReceive_time) {
@@ -864,15 +909,60 @@ void C2_HOOK_FASTCALL ReceivedMessage(tNet_message* pMessage, void* pSender_addr
   int local_108;
   int local_104;
   char local_100 [256];
+#ifndef CARPOCALYPSE2_MATCHING
+  const tU8* previous_start = gC2_net_message_start;
+  const tU8* previous_end = gC2_net_message_end;
+  const tU8* scan;
+  int length;
+  int chunk_count;
+  int valid_count;
+  int chunk_size;
+
+  if (gC2_net_received_message == pMessage) {
+    length = gC2_net_received_length;
+    gC2_net_received_message = NULL;
+  } else {
+    length = pMessage->header.field_0x16;
+    if (length < (int)sizeof(tNet_message_header) + 2) {
+      length = 512; /* the buffer */
+    }
+  }
+  gC2_net_message_start = (const tU8*)pMessage;
+  gC2_net_message_end = gC2_net_message_start + length;
+#endif
 
   pbVar18 = (byte *)((int)pMessage + 0x18);
   if (*(short *)((int)pMessage + 0x14) == 0xff) {
     *(undefined2 *)((int)pMessage + 0x14) = 2;
   }
+#ifndef CARPOCALYPSE2_MATCHING
+  chunk_count = *(ushort *)((int)pMessage + 0x14);
+  scan = (const tU8*)pMessage + sizeof(tNet_message_header);
+  valid_count = 0;
+  while (valid_count < chunk_count && scan < gC2_net_message_end) {
+    chunk_size = *scan;
+    if (valid_count == chunk_count - 1) {
+      /* the original neither fills in nor reads the size of the last chunk */
+      chunk_size = gC2_net_message_end - scan;
+    }
+    if (chunk_size < 2 || chunk_size > gC2_net_message_end - scan
+        || chunk_size < C2NetMinimumChunkSize(scan[1])) {
+      break;
+    }
+    valid_count++;
+    scan += chunk_size;
+  }
+#endif
   Timers_Push(TIMER_GUA);
+#ifndef CARPOCALYPSE2_MATCHING
+  if (valid_count > 1 &&
+     (local_110 = (undefined4 *)0x1, iVar12 = gINT_00690c50, pbVar11 = pbVar18 + *pbVar18,
+     pbVar16 = pbVar18, 1)) {
+#else
   if ((1 < *(ushort *)((int)pMessage + 0x14)) &&
      (local_110 = (undefined4 *)0x1, iVar12 = gINT_00690c50, pbVar11 = pbVar18 + *pbVar18,
      pbVar16 = pbVar18, 1 < *(ushort *)((int)pMessage + 0x14))) {
+#endif
     do {
       pbVar21 = pbVar11;
       if (pbVar21[1] == 5) {
@@ -905,15 +995,27 @@ void C2_HOOK_FASTCALL ReceivedMessage(tNet_message* pMessage, void* pSender_addr
       local_110 = (undefined4 *)((int)local_110 + 1);
       pbVar11 = pbVar21 + *pbVar21;
       pbVar16 = pbVar21;
+#ifndef CARPOCALYPSE2_MATCHING
+    } while ((int)local_110 < valid_count);
+#else
     } while ((int)local_110 < (int)(uint)*(ushort *)((int)pMessage + 0x14));
+#endif
   }
   Timers_Pop(TIMER_GUA);
   iVar12 = gTimers_max_index;
   iVar7 = gTimers_stack_size;
   local_104 = 0;
+#ifndef CARPOCALYPSE2_MATCHING
+  if (valid_count == 0) {
+    gC2_net_message_start = previous_start;
+    gC2_net_message_end = previous_end;
+    return;
+  }
+#else
   if (*(short *)((int)pMessage + 0x14) == 0) {
     return;
   }
+#endif
 LAB_004a0483:
   if (((gProgram_state.racing == 0) && (*(int *)&gRace_only_flags[pbVar18[1]] != 0)) ||
      ((gOnly_receive_guarantee_replies != 0 && (pbVar18[1] != 4)))) goto switchD_004a051d_caseD_1a;
@@ -925,7 +1027,7 @@ LAB_004a0483:
         if (*piVar6 == *(int *)((int)pMessage + 8)) {
           uVar8 = PDGetTotalTime();
           iVar12 = gTimers_max_index;
-          (&gNet_players[0].this_players_time_stamp)[iVar19 * 0x35] = uVar8;
+          gNet_players[iVar19].this_players_time_stamp = uVar8;
           iVar7 = gTimers_stack_size;
           goto LAB_004a050f;
         }
@@ -938,7 +1040,7 @@ LAB_004a0483:
 LAB_004a050f:
   switch(pbVar18[1]) {
   case 0:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -948,7 +1050,7 @@ LAB_004a050f:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     if (gDont_allow_joiners == 0) {
@@ -978,16 +1080,16 @@ LAB_004a050f:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (1 < iVar12) goto LAB_004a4474;
 LAB_004a449c:
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_max_index * 0x1c) = uVar8;
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_max_index * 0x1c) = uVar8;
     break;
   case 1:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -997,13 +1099,13 @@ LAB_004a449c:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     if (gCurrent_join_poll_game != 0) {
       gBastard_has_answered = 1;
       pbVar11 = pbVar18 + 0x12;
-      puVar14 = (undefined4 *)(gCurrent_join_poll_game + 0xe);
+      puVar14 = (undefined4 *)((byte *)gCurrent_join_poll_game + 0xe);
       for (iVar12 = 0x1a; iVar12 != 0; iVar12 = iVar12 + -1) {
         *puVar14 = *(undefined4 *)pbVar11;
         pbVar11 = pbVar11 + 4;
@@ -1014,16 +1116,16 @@ LAB_004a449c:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 2:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1033,11 +1135,14 @@ LAB_004a449c:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     uVar13 = gNumber_of_net_players;
     gTimers_stack_size = gTimers_stack_size + 1;
     if ((gNet_mode == 2) && (gCurrent_net_game != 0)) {
+#ifndef CARPOCALYPSE2_MATCHING
+      if (*(int *)(pbVar18 + 0x50) >= gNumber_of_racers) goto LAB_004a0b6c;
+#endif
       iVar12 = 0;
       if (0 < (int)gNumber_of_net_players) {
         piVar6 = &gNet_players[0].ID;
@@ -1134,6 +1239,9 @@ LAB_004a0b63:
         puVar14[5] = uVar8;
         puVar14[0x15] = 0;
         puVar14[0x16] = 0;
+#ifndef CARPOCALYPSE2_MATCHING
+        C2NetCleanPlayer((tNet_game_player_info *)puVar14, (int)uVar13);
+#endif
         if (*(char *)(puVar14 + 10) == '\0') {
           sprintf((char *)(puVar14 + 10),gSTRING_0058fd6c,gSTRING_0065a2e0,uVar13);
         }
@@ -1211,20 +1319,20 @@ LAB_004a0b6c:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (1 < iVar12) {
       uVar8 = PDGetMicroseconds();
       iVar12 = gTimers_max_index;
       iVar7 = gTimers_stack_size + -1;
-      *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) =
+      *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) =
            uVar8;
       gTimers_stack_size = iVar7;
       goto switchD_004a051d_caseD_1a;
     }
     goto LAB_004a2e18;
   case 3:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1234,23 +1342,23 @@ LAB_004a0b6c:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     FUN_004a48d0(pbVar18, pMessage);
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 4:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xf;
+    gTimers_stack[iVar7] = 0xf;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1260,7 +1368,7 @@ LAB_004a0b6c:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[15].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     if (0 < gNext_guarantee) {
@@ -1277,16 +1385,16 @@ LAB_004a0b6c:
     uVar13 = gTimers[15].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[15].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[15].durations[0] + uVar13 * 4) + (iVar7 - gTimers[15].start_time);
+    *(int *)((tU8*)&gTimers[15].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[15].durations[0] + uVar13 * 4) + (iVar7 - gTimers[15].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 5:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xf;
+    gTimers_stack[iVar7] = 0xf;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1296,7 +1404,7 @@ LAB_004a0b6c:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[15].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     iVar12 = *(int *)((int)pMessage + 8);
@@ -1306,14 +1414,14 @@ LAB_004a0b6c:
       piVar6 = &gNet_players[0].ID;
       do {
         if (*piVar6 == iVar12) {
-          if (&gNet_players + iVar19 * 0x35 == &gNet_players + gThis_net_player_index * 0x35) {
+          if (&gNet_players[iVar19] == &gNet_players[gThis_net_player_index]) {
             PDFatalError(gSTRING_0065a148);
           }
           iVar5 = gCurrent_net_game;
-          iVar12 = (&gNet_players[0].field_0xcc)[iVar19 * 0x35];
+          iVar12 = (int)gNet_players[iVar19].field_0xcc;
           if (iVar12 == 0) goto LAB_004a1570;
           if ((int)((uint)*(ushort *)(iVar12 + 0x16) + iVar7) < 0x201) goto LAB_004a156c;
-          iVar3 = (&gNet_players[0].ID)[iVar19 * 0x35];
+          iVar3 = gNet_players[iVar19].ID;
           if (gNet_mode == 0) goto LAB_004a1560;
           *(int *)(iVar12 + 8) = gLocal_net_ID;
           uVar8 = PDGetTotalTime();
@@ -1330,7 +1438,7 @@ LAB_004a0b6c:
     puVar10 = (undefined1 *)0x0;
     goto LAB_004a15b2;
   case 6:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1340,7 +1448,7 @@ LAB_004a0b6c:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     bVar4 = NetGetContentsSize((((uint)gTimers_stack_size & 0xffffff00U) | 7U),0);
@@ -1385,11 +1493,11 @@ LAB_004a0b6c:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     goto LAB_004a2de0;
   case 7:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1399,7 +1507,7 @@ LAB_004a0b6c:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     SetNetAvailability(gCurrent_net_game_options);
@@ -1411,12 +1519,15 @@ LAB_004a0b6c:
         if (0 < *(int *)(pbVar18 + 4)) {
           pbVar16 = pbVar18 + 0xc;
           do {
+#ifndef CARPOCALYPSE2_MATCHING
+            if (iVar12 >= 12) break; /* no room for more in the message */
+#endif
             if ((undefined4 *)*(int *)(pbVar16 + -4) == local_110) {
+#ifndef CARPOCALYPSE2_MATCHING
+              pbVar16[15] = 0;
+#endif
               uVar13 = 0xffffffff;
-              pbVar11[-0xffffffff00000004] = 1;
-              pbVar11[-0xffffffff00000003] = 0;
-              pbVar11[-0xffffffff00000002] = 0;
-              pbVar11[-0xffffffff00000001] = 0;
+              *(int *)(pbVar11 - 4) = 1;
               pbVar21 = pbVar16;
               do {
                 pbVar23 = pbVar21;
@@ -1452,21 +1563,21 @@ LAB_004a0b6c:
     gReceived_car_details = 1;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
 LAB_004a2de0:
     if (1 < iVar12) {
       uVar8 = PDGetMicroseconds();
       iVar12 = gTimers_max_index;
       iVar7 = gTimers_stack_size + -1;
-      *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) =
+      *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) =
            uVar8;
       gTimers_stack_size = iVar7;
       goto switchD_004a051d_caseD_1a;
     }
     goto LAB_004a2e18;
   case 8:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1476,23 +1587,23 @@ LAB_004a2de0:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     RemoveNetPlayer(pMessage->header.field_0x8);
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 9:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1502,7 +1613,7 @@ LAB_004a2de0:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     if (gINT_0068d968 == 0) {
@@ -1513,16 +1624,16 @@ LAB_004a2de0:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 10:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1532,7 +1643,7 @@ LAB_004a2de0:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     gRace_finished = 0;
@@ -1542,16 +1653,16 @@ LAB_004a2de0:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0xb:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1561,7 +1672,7 @@ LAB_004a2de0:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     iVar12 = 0;
@@ -1569,14 +1680,14 @@ LAB_004a2de0:
       piVar6 = &gNet_players[0].ID;
       do {
         if (*piVar6 == *(int *)((int)pMessage + 8)) {
-          (&gNet_players[0].player_status)[iVar12 * 0x35] = (uint)*(ushort *)(pbVar18 + 2);
+          gNet_players[iVar12].player_status = (uint)*(ushort *)(pbVar18 + 2);
           uVar8 = PDGetTotalTime();
-          (&gNet_players[0].this_players_time_stamp)[iVar12 * 0x35] = uVar8;
-          if ((int)(&gNet_players[0].player_status)[iVar12 * 0x35] < 6) {
+          gNet_players[iVar12].this_players_time_stamp = uVar8;
+          if ((int)gNet_players[iVar12].player_status < 6) {
             DisableCar(gNet_players[iVar12].car);
           }
-          else if ((&gNet_players[0].player_status)[iVar12 * 0x35] != 8) {
-            if (*(int *)((&gNet_players[0].car)[iVar12 * 0x35] + 4) != 0) {
+          else if (gNet_players[iVar12].player_status != 8) {
+            if (*(int *)((tU8*)gNet_players[iVar12].car + 4) != 0) {
               SendCurrentPowerups();
             }
             EnableCar(gNet_players[iVar12].car);
@@ -1590,16 +1701,16 @@ LAB_004a2de0:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0xc:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1609,22 +1720,25 @@ LAB_004a2de0:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     uVar13 = gNumber_of_net_players;
     gTimers_stack_size = gTimers_stack_size + 1;
     if (gStart_race_sent == 0) {
       iVar12 = 0;
-      if ('\0' < (char)pbVar18[2]) {
+      if (0 < (signed char)pbVar18[2]) {
         piVar6 = &gCurrent_race.opponent_list[0].car_spec;
         pbVar11 = pbVar18 + 6;
         do {
           if ((int)gNumber_of_net_players <= iVar12) break;
+#ifndef CARPOCALYPSE2_MATCHING
+          if (gC2_net_message_end - pbVar11 < 0x14 || (*pbVar11 & 0x7f) >= (int)gNumber_of_net_players) goto LAB_004a138a;
+#endif
           iVar12 = iVar12 + 1;
           gCurrent_race.number_of_racers = iVar12;
           piVar6[-3] = -1;
           piVar6[-1] = -1;
-          iVar7 = (&gNet_players[0].car)[(*pbVar11 & 0x7f) * 0x35];
+          iVar7 = (int)gNet_players[*pbVar11 & 0x7f].car;
           *piVar6 = iVar7;
           if (iVar7 == 0) {
             if (gINT_0068d968 == 0) {
@@ -1636,9 +1750,9 @@ LAB_004a2de0:
           }
           uVar13 = *pbVar11 & 0x7f;
           piVar6[-2] = uVar13;
-          (&gNet_players[0].last_waste_message)[uVar13 * 0x35] = 0;
-          (&gNet_players[0].wasteage_attributed)[uVar13 * 0x35] = 0;
-          (&gNet_players[0].field_0x80)[uVar13 * 0x35] = 0;
+          gNet_players[uVar13].last_waste_message = 0;
+          gNet_players[uVar13].wasteage_attributed = 0;
+          gNet_players[uVar13].field_0x80 = 0;
           if (((gProgram_state.racing == 0) || (*piVar6 == 0)) || (*(int *)(*piVar6 + 0xc) != 8)) {
             ExpandMatrix34(&gNet_players[uVar13].car->car_master_actor->t.t.mat, (const tCompressed_matrix3*)(pbVar11 + 2), (int)(*pbVar11 & 0x80));
             InitialiseCar(gNet_players[uVar13].car);
@@ -1647,10 +1761,15 @@ LAB_004a2de0:
           piVar6 = piVar6 + 4;
           pbVar16 = pbVar11 + 1;
           pbVar11 = pbVar11 + 0x14;
-          (&gNet_players[0].next_car_index)[(bVar4 & 0x7f) * 0x35] = (int)(char)*pbVar16;
-        } while (iVar12 < (char)pbVar18[2]);
+          gNet_players[bVar4 & 0x7f].next_car_index = (int)(signed char)*pbVar16;
+#ifndef CARPOCALYPSE2_MATCHING
+          if (gNet_players[bVar4 & 0x7f].next_car_index >= gNumber_of_racers) {
+            gNet_players[bVar4 & 0x7f].next_car_index = -1;
+          }
+#endif
+        } while (iVar12 < (signed char)pbVar18[2]);
       }
-      gPending_race = (int)(char)pbVar18[4];
+      gPending_race = (int)(signed char)pbVar18[4];
       gStart_race_sent = 1;
       gCurrent_race.number_of_racers = iVar12;
       if ((pbVar18[3] == 0) || (gProgram_state.racing != 0)) {
@@ -1662,32 +1781,40 @@ LAB_004a2de0:
     }
     else {
       iVar12 = 0;
-      if ('\0' < (char)pbVar18[2]) {
+      if (0 < (signed char)pbVar18[2]) {
         pbVar11 = pbVar18 + 6;
         do {
           if ((int)uVar13 <= iVar12) break;
+#ifndef CARPOCALYPSE2_MATCHING
+          if (gC2_net_message_end - pbVar11 < 0x14 || (*pbVar11 & 0x7f) >= (int)uVar13) break;
+#endif
           bVar4 = *pbVar11;
           pbVar16 = pbVar11 + 1;
           pbVar11 = pbVar11 + 0x14;
           iVar12 = iVar12 + 1;
-          (&gNet_players[0].next_car_index)[(bVar4 & 0x7f) * 0x35] = (int)(char)*pbVar16;
-        } while (iVar12 < (char)pbVar18[2]);
+          gNet_players[bVar4 & 0x7f].next_car_index = (int)(signed char)*pbVar16;
+#ifndef CARPOCALYPSE2_MATCHING
+          if (gNet_players[bVar4 & 0x7f].next_car_index >= gNumber_of_racers) {
+            gNet_players[bVar4 & 0x7f].next_car_index = -1;
+          }
+#endif
+        } while (iVar12 < (signed char)pbVar18[2]);
       }
     }
 LAB_004a138a:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0xd:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1697,25 +1824,28 @@ LAB_004a138a:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     if (gProgram_state.racing != 0) {
-      NewTextHeadupSlot(4,0,3000,0xfffffffc,pbVar18 + 2);
+  #ifndef CARPOCALYPSE2_MATCHING
+    pbVar18[0x81] = 0;
+#endif
+    NewTextHeadupSlot(4,0,3000,0xfffffffc,pbVar18 + 2);
     }
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0xe:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1725,7 +1855,7 @@ LAB_004a138a:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     bVar4 = NetGetContentsSize(0xf,0);
@@ -1753,7 +1883,7 @@ LAB_004a138a:
         piVar6 = &gNet_players[0].ID;
         do {
           if (*piVar6 == *(int *)((int)pMessage + 8)) {
-            puVar14 = &gNet_players + iVar12 * 0x35;
+            puVar14 = (undefined4 *)&gNet_players[iVar12];
             goto LAB_004a1a0e;
           }
           iVar12 = iVar12 + 1;
@@ -1762,23 +1892,23 @@ LAB_004a138a:
       }
       puVar14 = (undefined4 *)0x0;
 LAB_004a1a0e:
-      puVar14[0x16] = 1;
+      ((tNet_game_player_info*)puVar14)->field_0x58 = 1;
     }
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a2e18;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
     iVar7 = gTimers_stack_size + -1;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     gTimers_stack_size = iVar7;
     goto switchD_004a051d_caseD_1a;
   case 0xf:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1788,13 +1918,13 @@ LAB_004a1a0e:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     if (*(int *)(pbVar18 + 8) == gProgram_state.current_race_index) {
       if (*(int *)(pbVar18 + 4) != 0) {
         if (gCurrent_net_game->options.open_game == 0) {
-          NetFullScreenMessage(0x80, 0);
+          NetFullScreenMessage(0x59, 0);
           gProgram_state.prog_status = 2;
         }
         else {
@@ -1804,22 +1934,22 @@ LAB_004a1a0e:
     }
     else {
       NetLeaveGame(gCurrent_net_game);
-      NetFullScreenMessage(0x59, 0);
+      NetFullScreenMessage(0x80, 0);
       gProgram_state.prog_status = 2;
     }
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x10:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xc;
+    gTimers_stack[iVar7] = 0xc;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1829,23 +1959,23 @@ LAB_004a1a0e:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[12].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceivedCarData((tNet_message_chunk_car_data*)pbVar18);
     uVar13 = gTimers[12].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[12].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[12].durations[0] + uVar13 * 4) + (iVar7 - gTimers[12].start_time);
+    *(int *)((tU8*)&gTimers[12].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[12].durations[0] + uVar13 * 4) + (iVar7 - gTimers[12].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x11:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xc;
+    gTimers_stack[iVar7] = 0xc;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1855,23 +1985,23 @@ LAB_004a1a0e:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[12].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceivedNonCar((tNet_message_chunk_non_car*)pbVar18);
     uVar13 = gTimers[12].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[12].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[12].durations[0] + uVar13 * 4) + (iVar7 - gTimers[12].start_time);
+    *(int *)((tU8*)&gTimers[12].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[12].durations[0] + uVar13 * 4) + (iVar7 - gTimers[12].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x12:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1881,7 +2011,7 @@ LAB_004a1a0e:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     if ((int)pReceive_time + 10U < (uint)(*(int *)((int)pMessage + 0x10) - *(int *)(pbVar18 + 4))) {
@@ -1891,16 +2021,16 @@ LAB_004a1a0e:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x13:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1910,7 +2040,7 @@ LAB_004a1a0e:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     iVar12 = 0;
@@ -1928,16 +2058,16 @@ LAB_004a1a0e:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x14:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1947,22 +2077,22 @@ LAB_004a1a0e:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x15:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1972,22 +2102,22 @@ LAB_004a1a0e:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x16:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -1997,23 +2127,23 @@ LAB_004a1a0e:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceivedPowerup((tNet_message_chunk_powerup*)pbVar18);
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x17:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2023,23 +2153,23 @@ LAB_004a1a0e:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceivedRecover((tNet_message_chunk_recover*)pbVar18);
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x18:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2049,7 +2179,7 @@ LAB_004a1a0e:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     FUN_0049b7e0(*(tPlayer_ID*)(pbVar18 + 4));
@@ -2068,16 +2198,16 @@ LAB_004a1a0e:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x19:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2087,7 +2217,7 @@ LAB_004a1a0e:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     iVar12 = 0;
@@ -2095,7 +2225,7 @@ LAB_004a1a0e:
       piVar6 = &gNet_players[0].ID;
       do {
         if (*piVar6 == *(int *)(pbVar18 + 4)) {
-          puVar14 = &gNet_players + iVar12 * 0x35;
+          puVar14 = (undefined4 *)&gNet_players[iVar12];
           goto LAB_004a256a;
         }
         iVar12 = iVar12 + 1;
@@ -2111,16 +2241,16 @@ LAB_004a256a:
       }
       if (*(int *)(pbVar18 + 4) == gLocal_net_ID) {
         if (gCurrent_net_game->type == 0) {
-          DoFancyHeadup(0x19);
+          DoFancyHeadup(0x1c);
           gRace_finished = 1;
         }
         else {
           gUINT_00690c6c = PDGetTotalTime();
-          if (gUINT_00690c6c - gUINT_00690c70 < 0x3e9) {
-            DoFancyHeadup(0x18);
+          if ((int)(gUINT_00690c6c - gUINT_00690c70) <= 1000) {
+            DoFancyHeadup(0x19);
           }
           else {
-            DoFancyHeadup(0x1c);
+            DoFancyHeadup(0x18);
           }
         }
       }
@@ -2137,7 +2267,7 @@ LAB_004a256a:
           piVar6 = &gNet_players[0].ID;
           do {
             if (*piVar6 == iVar12) {
-              puVar20 = &gNet_players + iVar19 * 0x35;
+              puVar20 = (undefined4 *)&gNet_players[iVar19];
               goto LAB_004a2652;
             }
             iVar19 = iVar19 + 1;
@@ -2177,7 +2307,7 @@ LAB_004a2705:
         if (*(int *)(pbVar18 + 8) == gLocal_net_ID) {
           PratcamEvent(0x20);
           gUINT_00690c70 = PDGetTotalTime();
-          if (gUINT_00690c70 - gUINT_00690c6c < 0x3e9) {
+          if ((int)(gUINT_00690c70 - gUINT_00690c6c) <= 1000) {
             DoFancyHeadup(0x19);
           }
           else {
@@ -2189,18 +2319,18 @@ LAB_004a2705:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   default:
     goto switchD_004a051d_caseD_1a;
   case 0x1b:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2210,23 +2340,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     FUN_0049bad0(pbVar18, pMessage, pReceive_time);
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x1c:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xc;
+    gTimers_stack[iVar7] = 0xc;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2236,23 +2366,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[12].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceivedNonCarPosition((tNet_message_chunk_non_car_position*)pbVar18);
     uVar13 = gTimers[12].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[12].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[12].durations[0] + uVar13 * 4) + (iVar7 - gTimers[12].start_time);
+    *(int *)((tU8*)&gTimers[12].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[12].durations[0] + uVar13 * 4) + (iVar7 - gTimers[12].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x1d:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2262,23 +2392,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     FUN_00498bb0();
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x1e:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2288,7 +2418,7 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     gReceived_game_scores = 1;
@@ -2308,16 +2438,16 @@ LAB_004a2705:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x1f:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2327,23 +2457,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     FUN_004a78e0((tNet_message_chunk*)pbVar18);
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x20:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xa;
+    gTimers_stack[iVar7] = 0xa;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2353,23 +2483,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[10].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceivedCrush(pbVar18);
     uVar13 = gTimers[10].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[10].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
+    *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x21:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xb;
+    gTimers_stack[iVar7] = 0xb;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2379,23 +2509,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[11].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     QueueNetSmash((tQueued_net_smash*)pbVar18);
     uVar13 = gTimers[11].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[11].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[11].durations[0] + uVar13 * 4) + (iVar7 - gTimers[11].start_time);
+    *(int *)((tU8*)&gTimers[11].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[11].durations[0] + uVar13 * 4) + (iVar7 - gTimers[11].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x22:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xb;
+    gTimers_stack[iVar7] = 0xb;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2405,23 +2535,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[11].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     FUN_004f6320((tSmashable_noncar_action*)pbVar18);
     uVar13 = gTimers[11].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[11].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[11].durations[0] + uVar13 * 4) + (iVar7 - gTimers[11].start_time);
+    *(int *)((tU8*)&gTimers[11].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[11].durations[0] + uVar13 * 4) + (iVar7 - gTimers[11].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x23:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2431,23 +2561,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceivedRepulseOpponents((tNet_message_chunk_powerup*)pbVar18);
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x24:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xa;
+    gTimers_stack[iVar7] = 0xa;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2457,23 +2587,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[10].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     FUN_0043c940(pbVar18);
     uVar13 = gTimers[10].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[10].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
+    *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x25:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xa;
+    gTimers_stack[iVar7] = 0xa;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2483,23 +2613,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[10].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceivedFullDetachBit(pbVar18);
     uVar13 = gTimers[10].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[10].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
+    *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x26:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xa;
+    gTimers_stack[iVar7] = 0xa;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2509,23 +2639,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[10].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     FUN_0043cd60(pbVar18);
     uVar13 = gTimers[10].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[10].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
+    *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x27:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xa;
+    gTimers_stack[iVar7] = 0xa;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2535,23 +2665,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[10].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceivedDetachedNonCarData(pbVar18);
     uVar13 = gTimers[10].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[10].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
+    *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x28:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xa;
+    gTimers_stack[iVar7] = 0xa;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2561,23 +2691,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[10].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     FUN_0043d5f0(pbVar18);
     uVar13 = gTimers[10].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[10].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
+    *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x29:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xa;
+    gTimers_stack[iVar7] = 0xa;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2587,23 +2717,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[10].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     FUN_0043d810(pbVar18);
     uVar13 = gTimers[10].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[10].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
+    *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x2a:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xa;
+    gTimers_stack[iVar7] = 0xa;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2613,23 +2743,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[10].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceivedCrushSync((tNet_message_chunk_car_crush_sync*)pbVar18);
     uVar13 = gTimers[10].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[10].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
+    *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x2b:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xa;
+    gTimers_stack[iVar7] = 0xa;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2639,23 +2769,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[10].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceivedCrushReattachBit((tNet_message_chunk_crush_reattach_bit*)pbVar18);
     uVar13 = gTimers[10].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[10].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
+    *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x2c:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xa;
+    gTimers_stack[iVar7] = 0xa;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2665,23 +2795,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[10].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ToggleFlapsFromNetwork((tNet_message_chunk*)pbVar18);
     uVar13 = gTimers[10].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[10].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
+    *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x2d:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xc;
+    gTimers_stack[iVar7] = 0xc;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2691,23 +2821,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[12].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     FUN_004984c0((tNet_message_chunk_car_reposition*)pbVar18);
     uVar13 = gTimers[12].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[12].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[12].durations[0] + uVar13 * 4) + (iVar7 - gTimers[12].start_time);
+    *(int *)((tU8*)&gTimers[12].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[12].durations[0] + uVar13 * 4) + (iVar7 - gTimers[12].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x2e:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2717,7 +2847,7 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     iVar12 = 0;
@@ -2732,7 +2862,11 @@ LAB_004a2705:
         uVar15 = uVar15 - 1;
       } while (uVar15 != 0);
     }
-    if ((iVar12 == *(int *)(pbVar18 + 4)) && (gNumber_of_net_players == pbVar18[8])) {
+    if ((iVar12 == *(int *)(pbVar18 + 4)) && (gNumber_of_net_players == pbVar18[8])
+#ifndef CARPOCALYPSE2_MATCHING
+        && (gC2_net_message_end - pbVar18 >= 9 + (int)gNumber_of_net_players)
+#endif
+       ) {
       uVar15 = 0;
       if (0 < (int)gNumber_of_net_players) {
         puVar22 = &gNet_players[0].player_status;
@@ -2742,14 +2876,14 @@ LAB_004a2705:
              (bVar4 = pbVar18[uVar15 + 9], *puVar22 = (uint)bVar4, bVar4 != 5)) {
             puVar22[-0xd] = uVar13;
             if ((int)*puVar22 < 6) {
-              DisableCar(gNet_players[iVar12].car);
+              DisableCar(gNet_players[uVar15].car);
               uVar17 = gNumber_of_net_players;
             }
             else if (*puVar22 != 8) {
               if (*(int *)(puVar22[0x20] + 4) != 0) {
                 SendCurrentPowerups();
               }
-              EnableCar(gNet_players[iVar12].car);
+              EnableCar(gNet_players[uVar15].car);
               uVar17 = gNumber_of_net_players;
             }
           }
@@ -2765,16 +2899,16 @@ LAB_004a2705:
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x2f:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2784,23 +2918,23 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     FUN_00497860((tNet_message*)pbVar18, pMessage);
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x30:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xc;
+    gTimers_stack[iVar7] = 0xc;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2810,10 +2944,15 @@ LAB_004a2705:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[12].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
-    if ((*(uint *)(pbVar18 + 4) < gProgram_state.track_spec.count_non_cars) &&
+    if (
+#ifndef CARPOCALYPSE2_MATCHING
+        (gC2_net_message_end - pbVar18 >= 8) &&
+        (*(ushort *)(pbVar18 + 2) < gMax_count_non_cars) &&
+#endif
+        (*(uint *)(pbVar18 + 4) < gProgram_state.track_spec.count_non_cars) &&
        (iVar12 = gProgram_state.track_spec.non_car_list[*(ushort *)(pbVar18 + 2)], iVar12 != 0)) {
       iVar7 = *(int *)(iVar12 + 0x5c);
       if (iVar7 == 0) {
@@ -2838,16 +2977,16 @@ LAB_004a41f3:
     uVar13 = gTimers[12].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[12].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[12].durations[0] + uVar13 * 4) + (iVar7 - gTimers[12].start_time);
+    *(int *)((tU8*)&gTimers[12].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[12].durations[0] + uVar13 * 4) + (iVar7 - gTimers[12].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x31:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xc;
+    gTimers_stack[iVar7] = 0xc;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2857,23 +2996,23 @@ LAB_004a41f3:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[12].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceiveMineUpdate((tNet_message_chunk_mine_explode*)pbVar18);
     uVar13 = gTimers[12].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[12].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[12].durations[0] + uVar13 * 4) + (iVar7 - gTimers[12].start_time);
+    *(int *)((tU8*)&gTimers[12].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[12].durations[0] + uVar13 * 4) + (iVar7 - gTimers[12].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x32:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xe;
+    gTimers_stack[iVar7] = 0xe;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2883,10 +3022,15 @@ LAB_004a41f3:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[14].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
+#ifndef CARPOCALYPSE2_MATCHING
+    if (gProgram_state.racing != 0 && (int)pbVar18[0xc] < (int)gNumber_of_net_players
+        && gNet_players[pbVar18[0xc]].car != NULL && gNet_players[pbVar18[0xc]].car->car_master_actor != NULL) {
+#else
     if (gProgram_state.racing != 0) {
+#endif
       uVar13 = (uint)pbVar18[0xc];
       ExpandMatrix34(&gNet_players[uVar13].car->car_master_actor->t.t.mat,
                      (const tCompressed_matrix3*)(pbVar18 + 0xe), *(int*)(pbVar18 + 8));
@@ -2899,23 +3043,23 @@ LAB_004a41f3:
         gProgram_state.credits = gCurrent_net_game->options.starting_credits;
         InitialiseExternalCamera();
       }
-      (&gNet_players[0].last_waste_message)[uVar13 * 0x35] = 0;
-      (&gNet_players[0].wasteage_attributed)[uVar13 * 0x35] = 0;
+      gNet_players[uVar13].last_waste_message = 0;
+      gNet_players[uVar13].wasteage_attributed = 0;
     }
     uVar13 = gTimers[14].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[14].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
+    *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[14].durations[0] + uVar13 * 4) + (iVar7 - gTimers[14].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
 LAB_004a4474:
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     break;
   case 0x33:
-    *(undefined4 *)(&gTimers_stack + iVar7 * 4) = 0xa;
+    gTimers_stack[iVar7] = 0xa;
     if (iVar7 == 0) {
       iVar19 = iVar12 * 0x1c;
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + iVar12 * 7;
@@ -2925,19 +3069,19 @@ LAB_004a4474:
       iVar12 = (uint)(byte)(&gTimers[0].index)[iVar19] + gTimers_stack[iVar7 - 1] * 7;
     }
     iVar7 = PDGetMicroseconds();
-    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)(&gTimers[0].start_time + iVar19));
+    (&gTimers[0].durations[0])[iVar12] = (&gTimers[0].durations[0])[iVar12] + (iVar7 - *(int *)((tU8*)&gTimers[0].start_time + iVar19));
     gTimers[10].start_time = PDGetMicroseconds();
     gTimers_stack_size = gTimers_stack_size + 1;
     ReceivedCrushDetach(pbVar18);
     uVar13 = gTimers[10].index & 0xff;
     iVar7 = PDGetMicroseconds();
     iVar12 = gTimers_stack_size;
-    *(int *)(&gTimers[10].durations[0] + uVar13 * 4) =
-         *(int *)(&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
+    *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) =
+         *(int *)((tU8*)&gTimers[10].durations[0] + uVar13 * 4) + (iVar7 - gTimers[10].start_time);
     if (iVar12 < 2) goto LAB_004a449c;
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
   }
   iVar7 = gTimers_stack_size + -1;
@@ -2949,18 +3093,18 @@ LAB_004a4474:
     if ((int)gNumber_of_net_players <= iVar9) break;
 LAB_004a1534:
     if (*piVar6 == iVar3) {
-      PDNetSendMessageToAddress(iVar5,iVar12,&gNet_players + iVar9 * 0x35);
+      PDNetSendMessageToAddress(iVar5,iVar12,&gNet_players[iVar9]);
       break;
     }
   }
 LAB_004a1560:
   iVar12 = 0;
-  (&gNet_players[0].field_0xcc)[iVar19 * 0x35] = 0;
+  gNet_players[iVar19].field_0xcc = 0;
 LAB_004a156c:
   if (iVar12 == 0) {
 LAB_004a1570:
     iVar12 = NetAllocateMessage(0x200);
-    (&gNet_players[0].field_0xcc)[iVar19 * 0x35] = iVar12;
+    gNet_players[iVar19].field_0xcc = (tNet_message*)iVar12;
     *(undefined2 *)(iVar12 + 0x16) = 0x18;
     *(undefined2 *)(iVar12 + 0x14) = 0;
   }
@@ -2994,13 +3138,13 @@ LAB_004a15b2:
   uVar13 = gTimers[15].index & 0xff;
   iVar7 = PDGetMicroseconds();
   iVar12 = gTimers_stack_size;
-  *(int *)(&gTimers[15].durations[0] + uVar13 * 4) =
-       *(int *)(&gTimers[15].durations[0] + uVar13 * 4) + (iVar7 - gTimers[15].start_time);
+  *(int *)((tU8*)&gTimers[15].durations[0] + uVar13 * 4) =
+       *(int *)((tU8*)&gTimers[15].durations[0] + uVar13 * 4) + (iVar7 - gTimers[15].start_time);
   if (iVar12 < 2) {
 LAB_004a2e18:
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_max_index * 0x1c) = uVar8;
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_max_index * 0x1c) = uVar8;
     iVar7 = gTimers_stack_size + -1;
     gTimers_stack_size = iVar7;
   }
@@ -3008,16 +3152,24 @@ LAB_004a2e18:
     uVar8 = PDGetMicroseconds();
     iVar12 = gTimers_max_index;
     iVar7 = gTimers_stack_size + -1;
-    *(undefined4 *)(&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
+    *(undefined4 *)((tU8*)&gTimers[0].start_time + gTimers_stack[gTimers_stack_size - 1] * 0x1c) = uVar8
     ;
     gTimers_stack_size = iVar7;
   }
 switchD_004a051d_caseD_1a:
   pbVar18 = pbVar18 + *pbVar18;
   local_104 = local_104 + 1;
+#ifndef CARPOCALYPSE2_MATCHING
+  if (valid_count <= local_104) {
+    gC2_net_message_start = previous_start;
+    gC2_net_message_end = previous_end;
+    return;
+  }
+#else
   if ((int)(uint)*(ushort *)((int)pMessage + 0x14) <= local_104) {
     return;
   }
+#endif
   goto LAB_004a0483;
 
 }
@@ -3901,7 +4053,7 @@ void C2_HOOK_FASTCALL NetLeaveGame(tNet_game_details* pNet_game) {
         gCurrent_net_game = NULL;
         gNet_mode = eNet_mode_none;
         gNumber_of_net_players = 0;
-        gUNK_0075bc24 = 2;
+        gProgram_state.prog_status = 2;
         gOnly_receive_guarantee_replies = 0;
         dr_dprintf("NetLeaveGame() Point 11");
     }
@@ -3988,6 +4140,9 @@ void C2_HOOK_FASTCALL NetPlayersChanged(int pPlayer_count, tNet_game_player_info
                 player->field_0x58 = gNet_players[j].field_0x58;
                 player->next_car_index = gNet_players[j].next_car_index;
                 player->car = gNet_players[j].car;
+#ifndef CARPOCALYPSE2_MATCHING
+                player->field_0xcc = gNet_players[j].field_0xcc; /* our own waiting message, not the sender's pointer */
+#endif
                 break;
             }
         }
@@ -4100,6 +4255,9 @@ void C2_HOOK_FASTCALL NetPlayersChanged(int pPlayer_count, tNet_game_player_info
             if (gInitialised_grid != 0) {
                 for (i = 0; i < pPlayer_count; i++) {
                     opponent_index = pPlayers[i].opponent_list_index;
+#ifndef CARPOCALYPSE2_MATCHING
+                    if (opponent_index >= 0 && opponent_index < (int)CARPOCALYPSE2_ASIZE(gCurrent_race.opponent_list)) /* from the packet */
+#endif
                     gCurrent_race.opponent_list[opponent_index].net_player_index = i;
                 }
             }
@@ -4219,6 +4377,9 @@ int C2_HOOK_FASTCALL NetGetContentsSize(tU8 pType, int pOption) {
             size = *(int*)&pType;
             break;
         }
+        break;
+    case 0x1b:
+        size = 0x18;
         break;
     case 0x1c:
         size = 0x40;
@@ -4723,6 +4884,9 @@ void C2_HOOK_FASTCALL RemoveNetPlayer(register tPlayer_ID pPlayer_id) {
 void C2_HOOK_FASTCALL NetReceiveAndProcessMessages(void) {
     tNet_message* message;
     void* sender_address;
+#ifndef CARPOCALYPSE2_MATCHING
+    int received_length;
+#endif
 
     if (gNet_mode != eNet_mode_none || gJoin_list_mode != 0) {
         int old_in_net_service = gIn_net_service;
@@ -4736,14 +4900,25 @@ void C2_HOOK_FASTCALL NetReceiveAndProcessMessages(void) {
                 gIn_net_service = old_in_net_service;
                 return;
             }
+#ifndef CARPOCALYPSE2_MATCHING
+            received_length = gC2_net_received_length;
+            gC2_net_received_message = NULL;
+#endif
             if (message->header.field_0x14 != 0) {
                 tU32 receive_time = GetRaceTime();
 
                 if (message->header.field_0x4 == message_signature) {
+#ifndef CARPOCALYPSE2_MATCHING
+                    gC2_net_received_length = received_length;
+                    gC2_net_received_message = message;
+#endif
                     ReceivedMessage(message, sender_address, receive_time);
                 }
                 ((tU8*)message)[0x19] = (tU8)completion_byte;
             }
+#ifndef CARPOCALYPSE2_MATCHING
+            gC2_net_received_message = NULL;
+#endif
         } while (message != NULL);
         gIn_net_service = old_in_net_service;
     }
@@ -4867,27 +5042,45 @@ void C2_HOOK_FASTCALL BroadcastStatus(void) {
 
 // FUNCTION: CARMA2_HW 0x004a4da0
 void C2_HOOK_FASTCALL CheckForDisappearees(void) {
+    int now;
+    int i;
+    char text[256];
+
+    now = PDGetTotalTime();
+    if (gNet_mode == eNet_mode_client) {
+        if (gINT_0068d968 == 0 && gNumber_of_net_players != 0
+                && gNet_players[0].this_players_time_stamp != 0
+                && now - (int)gNet_players[0].this_players_time_stamp >= 60000) {
+            gINT_0068d968 = 1;
+            NetFullScreenMessage(0x5b, 0);
+            gProgram_state.prog_status = 2;
+        }
+    } else {
+        for (i = 0; i < gNumber_of_net_players; i++) {
 #ifndef CARPOCALYPSE2_MATCHING
-    tU32 now;
-    int i;
-
-    now = PDGetTotalTime();
-    for (i = 0; i < gNumber_of_net_players; i++) {
-        if (i != gThis_net_player_index && now - gNet_players[i].last_heard_from_him > 60000) {
-            gNet_players[i].player_status = ePlayer_status_not_responding;
-        }
-    }
+            /* "host" comes from the player's own join message: only this machine's entry is exempt. */
+            if (i != gThis_net_player_index
 #else
-    tU32 now;
-    int i;
-
-    now = PDGetTotalTime();
-    for (i = 0; i < gNumber_of_net_players; i++) {
-        if (i != gThis_net_player_index && now - gNet_players[i].last_heard_from_him > 60000) {
-            gNet_players[i].player_status = ePlayer_status_not_responding;
+            if (gNet_players[i].host == 0
+#endif
+                    && gNet_players[i].this_players_time_stamp != 0
+                    && now - (int)gNet_players[i].this_players_time_stamp >= 60000) {
+                strcpy(text, gNet_players[i].player_name);
+                strcat(text, " ");
+                strcat(text, GetMiscString(0x5a));
+                if (gNet_mode != eNet_mode_none) {
+                    NetSendHeadupToEverybody(text);
+                }
+                RemoveNetPlayer(gNet_players[i].ID);
+                if (gProgram_state.racing) {
+                    NewTextHeadupSlot(4, 0, 3000, -4, text);
+                }
+#ifndef CARPOCALYPSE2_MATCHING
+                break; /* the list has moved up; the next call looks at the rest */
+#endif
+            }
         }
     }
-#endif
 }
 #pragma auto_inline(on)
 
@@ -5715,6 +5908,15 @@ void C2_HOOK_FASTCALL FUN_004a48d0(void* pPayload, void* pMessage) {
     register volatile int* piVar5;
     tNet_game_player_info* player;
 
+#ifndef CARPOCALYPSE2_MATCHING
+    /* The original trusts the packet: a player count or index out of range writes past the player list. */
+    if (*(int*)((tU8*)pPayload + 4) > (int)CARPOCALYPSE2_ASIZE(gReceived_net_player_list)
+            || (*(int*)((tU8*)pPayload + 4) > 0
+                && (*(int*)((tU8*)pPayload + 8) < 0 || *(int*)((tU8*)pPayload + 8) >= *(int*)((tU8*)pPayload + 4)
+                    || ((tNet_game_player_info*)((tU8*)pPayload + 0x10))->car_index >= gNumber_of_racers))) {
+        return;
+    }
+#endif
     if (gCurrent_net_game != NULL) {
         iVar3 = gINT_0068d964;
         while (1) {
@@ -5747,6 +5949,9 @@ void C2_HOOK_FASTCALL FUN_004a48d0(void* pPayload, void* pMessage) {
         }
         memcpy((tU8*)gReceived_net_player_list + *(int*)((tU8*)pPayload + 8) * 0xd4,
             (tU8*)pPayload + 0x10, sizeof(tNet_game_player_info));
+#ifndef CARPOCALYPSE2_MATCHING
+        C2NetCleanPlayer(&gReceived_net_player_list[*(int*)((tU8*)pPayload + 8)], *(int*)((tU8*)pPayload + 8));
+#endif
         iVar3 = 0;
         if (0 < *(int*)((tU8*)pPayload + 4)) {
             piVar5 = (int*)&gReceived_net_player_list[0].car_index;
@@ -5759,6 +5964,16 @@ void C2_HOOK_FASTCALL FUN_004a48d0(void* pPayload, void* pMessage) {
             } while (iVar3 < *(int*)((tU8*)pPayload + 4));
         }
         gINT_00690c30 = 0;
+#ifndef CARPOCALYPSE2_MATCHING
+        /* the same player twice would share one car and one waiting message */
+        for (iVar3 = 0; iVar3 < *(int*)((tU8*)pPayload + 4); iVar3++) {
+            for (iVar4 = iVar3 + 1; iVar4 < *(int*)((tU8*)pPayload + 4); iVar4++) {
+                if (gReceived_net_player_list[iVar3].ID == gReceived_net_player_list[iVar4].ID) {
+                    return;
+                }
+            }
+        }
+#endif
         NetPlayersChanged(*(int*)((tU8*)pPayload + 4), gReceived_net_player_list);
         gThis_net_player_index = -1;
         iVar4 = 0;
@@ -5778,13 +5993,16 @@ void C2_HOOK_FASTCALL FUN_004a48d0(void* pPayload, void* pMessage) {
         }
         gNet_players[0].this_players_time_stamp = PDGetTotalTime();
         iVar3 = gNumber_of_net_players;
-        gINT_00762430 = gNumber_of_net_players;
+        gCurrent_race.number_of_racers = gNumber_of_net_players;
         if (gStart_race_sent != 0 && (iVar4 = 0, 0 < gNumber_of_net_players)) {
             piVar5 = (int*)&gNet_players[0].opponent_list_index;
             do {
                 iVar1 = *piVar5;
                 piVar5 += 0x35;
-                gINT_00763088[iVar1 * 4] = iVar4;
+#ifndef CARPOCALYPSE2_MATCHING
+                if (iVar1 >= 0 && iVar1 < (int)CARPOCALYPSE2_ASIZE(gCurrent_race.opponent_list)) /* from the packet */
+#endif
+                gCurrent_race.opponent_list[iVar1].net_player_index = iVar4;
                 iVar4++;
             } while (iVar4 < iVar3);
         }

@@ -528,6 +528,10 @@ void C2_HOOK_FASTCALL Modify2DCopyPixelmaps(void) {
 
 // FUNCTION: CARMA2_HW 0x00481830
 void C2_HOOK_FASTCALL InitRace(void) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    extern void C2VitaWaitRenderJobs(void);
+    C2VitaWaitRenderJobs();
+#endif
 #ifdef CARPOCALYPSE2_MATCHING
     gMap_view = 1;
     InitFogificateMaterials();
@@ -1147,10 +1151,10 @@ void C2_HOOK_FASTCALL Init2DStuff(void) {
     gHUDcurve_actor->model = gHUDcurve_model;
     gHUDcurve_actor->material = gHUDcurve_material;
     Prepare2DModelAndMaterial(gHUDcurve_model, gHUDcurve_material, 1, BR_COLOUR_RGB(0x96, 0x96, 0x96), NULL);
-    BrVector2Set(&gPrat_model->vertices[0].map, 0.0f, 0.0f);
-    BrVector2Set(&gPrat_model->vertices[1].map, 0.0f, 1.0f);
-    BrVector2Set(&gPrat_model->vertices[2].map, 1.0f, 1.0f);
-    BrVector2Set(&gPrat_model->vertices[3].map, 1.0f, 0.0f);
+    BrVector2Set(&gHUDcurve_model->vertices[0].map, 0.0f, 0.0f);
+    BrVector2Set(&gHUDcurve_model->vertices[1].map, 0.0f, 1.0f);
+    BrVector2Set(&gHUDcurve_model->vertices[2].map, 1.0f, 1.0f);
+    BrVector2Set(&gHUDcurve_model->vertices[3].map, 1.0f, 0.0f);
     BrModelAdd(gHUDcurve_model);
     BrMaterialAdd(gHUDcurve_material);
 

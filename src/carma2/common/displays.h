@@ -118,6 +118,9 @@ extern void C2_HOOK_FASTCALL DrawRectangleOutline(br_pixelmap* pMap, int pLeft, 
 extern void C2_HOOK_FASTCALL DeviouslyDimRectangle(br_pixelmap* pPixelmap, int pLeft, int pTop, int pRight, int pBottom, int pKnock_out_corners);
 
 extern void C2_HOOK_FASTCALL DoDamageScreen(tU32 pThe_time);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+void C2VitaPrepareDamageHUD(tU32 pThe_time);
+#endif
 
 void C2_HOOK_FASTCALL DrawCockpitHands(void);
 
@@ -130,6 +133,7 @@ extern int C2PortGetShowFps(void);
 extern void C2PortSetShowFps(int pOn);
 
 extern void C2PortDrawFpsCounter(void);
+extern const char* C2PortFpsText(void);
 
 extern void C2_HOOK_FASTCALL DoInstruments(tU32 pThe_time);
 

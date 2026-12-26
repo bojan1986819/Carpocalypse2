@@ -42,7 +42,6 @@ const double gDouble_0058aee8 = 0.001;
 const double gDouble_0058aef0 = 6.283185307179586;
 extern void C2_HOOK_FASTCALL FUN_004f8b50(const br_vector3* pPosition, const br_vector3* pVelocity, const br_vector3* pDirection, br_scalar pStrength, int pMaterialCount, br_material** pMaterials);
 extern void C2_HOOK_FASTCALL FUN_004c8940(uintptr_t pOwner);
-typedef void (C2_HOOK_FASTCALL *tCreateSmokeColumn2Worker)(int, br_actor*, int, int, int);
 
 // GLOBAL: CARMA2_HW 0x006a829c
 int gCount_shrapnel_shower_calls;
@@ -707,9 +706,8 @@ void C2_HOOK_FASTCALL WorkerShrapnelShower(int pOwner, int* pShrapnel_spec, tU32
                         iVar8 = 0;
                         do {
                             uVar9 = IRandomBetween(0, *(tU16*)(*(int*)(*(int*)(*(int*)(iVar6 + 0x18) + 0x4c) + 0x18) + 0x1e));
-                            IRandomBetween(pShrapnel_spec[0x14], pShrapnel_spec[0x15]);
-                            ((tCreateSmokeColumn2Worker)CreateSmokeColumn2)(2, (br_actor*)iVar6,
-                                    iVar7, 0, (int)uVar9);
+                            CreateSmokeColumn2(2, (br_actor*)iVar6, (tCar_spec*)iVar7, NULL,
+                                    IRandomBetween(pShrapnel_spec[0x14], pShrapnel_spec[0x15]), uVar9, 10000000);
                             iVar8++;
                         } while (iVar8 < pShrapnel_spec[0x13]);
                     }

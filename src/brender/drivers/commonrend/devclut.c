@@ -1,3 +1,6 @@
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 /*
  * Copyright (c) 1993-1995 Argonaut Technologies Limited. All rights reserved.
  *
@@ -57,6 +60,9 @@ br_device_clut* BREND_FN(DeviceClut, Allocate)(br_device* dev, char* identifier)
 }
 
 static void BREND_CMETHOD_DECL(BREND_CLASS(br_device_clut_), free)(br_device_clut* self) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaMJBarrierSite(C2MJ_FREE);
+#endif
     ObjectContainerRemove(ObjectDevice(self), (br_object*)self);
 
     BrResFreeNoCallback(self);
@@ -88,6 +94,9 @@ static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_device_clut_), entrySet)(br_de
         return BRE_OVERFLOW;
 
     if (self->entries[index] != entry) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+        C2VitaMJBarrierSite(C2MJ_TABLE_UPDATE);
+#endif
         self->revision++;
         self->entries[index] = entry;
     }
@@ -116,6 +125,9 @@ static br_error BREND_CMETHOD_DECL(BREND_CLASS(br_device_clut_), entrySetMany)(b
 
     for (i = 0; i < count; i++) {
         if (self->entries[index + i] != entries[i]) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+            if (!changed) C2VitaMJBarrierSite(C2MJ_TABLE_UPDATE);
+#endif
             changed = 1;
             self->entries[index + i] = entries[i];
         }

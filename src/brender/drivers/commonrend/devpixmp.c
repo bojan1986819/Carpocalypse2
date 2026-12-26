@@ -1,3 +1,6 @@
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 /*
  * Device pixelmap methods shared by the glrend/sdl3gpurend drivers.
  *
@@ -23,6 +26,9 @@
  * (Re)create the renderbuffers and attach them to the framebuffer.
  */
 br_error BREND_FN(DevicePixelmap, RecreateRenderBuffers)(br_device_pixelmap* self) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct DDI/context ownership */
+#endif
 #if defined(BREND_DRIVER_GL)
     /* port: from BRender 1.4 glrend (the copy we got from upstream had this stubbed out).
      * Colour targets are RGBA8 and depth is DEPTH_COMPONENT24: both are renderable on
@@ -100,6 +106,9 @@ br_error BREND_FN(DevicePixelmap, RecreateRenderBuffers)(br_device_pixelmap* sel
 }
 
 void BREND_CMETHOD_DECL(BREND_CLASS(br_device_pixelmap_), free)(br_object* _self) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct DDI/context ownership */
+#endif
     br_device_pixelmap* self = (br_device_pixelmap*)_self;
 
     if (self->sub_pixelmap) {
@@ -137,6 +146,9 @@ br_size_t BREND_CMETHOD_DECL(BREND_CLASS(br_device_pixelmap_), space)(br_object*
 }
 
 br_error BREND_CMETHOD_DECL(BREND_CLASS(br_device_pixelmap_), resize)(br_device_pixelmap* self, br_int_32 width, br_int_32 height) {
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct DDI/context ownership */
+#endif
     self->pm_width = width;
     self->pm_height = height;
     return BREND_FN(DevicePixelmap, RecreateRenderBuffers)(self);
@@ -204,6 +216,30 @@ br_error BREND_CMETHOD_DECL(BREND_CLASS(br_device_pixelmap_), allocateSub)(br_de
 
     return BRE_OK;
 }
+
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+/* port: makes an existing sub-pixelmap what allocateSub would give now, without a free and an allocation. The
+ * minimap needs a new one every frame, and the resource lists belong to the drawing thread at that time. */
+int GLBackResub(br_device_pixelmap* pm, br_device_pixelmap* self, br_rectangle* rect) {
+    br_rectangle out;
+
+    if (!pm->sub_pixelmap || pm->dispatch != self->dispatch || pm->device != self->device
+            || PixelmapRectangleClip(&out, rect, (br_pixelmap*)self) == BR_CLIP_REJECT)
+        return 0;
+    *pm = *self;
+    pm->sub_pixelmap = BR_TRUE;
+    pm->parent_height = self->pm_height;
+    if (out.w != self->pm_width)
+        pm->pm_flags &= ~BR_PMF_LINEAR;
+    pm->pm_base_x += out.x;
+    pm->pm_base_y += out.y;
+    pm->pm_width = out.w;
+    pm->pm_height = out.h;
+    pm->pm_origin_x = 0;
+    pm->pm_origin_y = 0;
+    return 1;
+}
+#endif
 
 br_error BREND_CMETHOD_DECL(BREND_CLASS(br_device_pixelmap_), directUnlock)(br_device_pixelmap* self) {
     ASSERT(self->use_type == BRT_OFFSCREEN);

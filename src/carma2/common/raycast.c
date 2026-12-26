@@ -1,3 +1,7 @@
+#if defined(__ARM_NEON) && !defined(CARPOCALYPSE2_MATCHING)
+#include <arm_neon.h>
+#include "c2_edge_apart.h"
+#endif
 #include "raycast.h"
 
 #include "brucetrk.h"
@@ -8,6 +12,7 @@
 #include "physics.h"
 #include "spark.h"
 
+#include <stdlib.h>
 #include <brender/brender.h>
 #include <math.h>
 
@@ -576,6 +581,18 @@ br_scalar C2_HOOK_FASTCALL FindYVerticallyBelow2(br_vector3* pCast_point) {
     BrVector3Copy(&cast_point, pCast_point);
     do {
         result = FindYVerticallyBelow(&cast_point);
+#ifndef CARPOCALYPSE2_MATCHING
+        /* Nothing below: if the last and highest attempt finds nothing either, those in between cannot.
+         * A car in the air over a gap cost the Vita 22 rays of 1 ms in one frame. */
+        if (result < -100.f && number_of_attempts == 0) {
+            br_vector3 highest;
+            BrVector3Copy(&highest, pCast_point);
+            highest.v[1] += 2.01f;
+            if (FindYVerticallyBelow(&highest) < -100.f) {
+                return result;
+            }
+        }
+#endif
         cast_point.v[1] += .2f;
     } while (result < -100.f && number_of_attempts++ < 10);
     return result;
@@ -673,6 +690,392 @@ tFace_ref* C2_HOOK_FASTCALL FUN_004226d0(const br_vector3* pRay_pos, const br_ve
 }
 
 
+#ifdef C2_COLL_STAGES
+extern int C2CollStage;
+unsigned C2CollStageCount[4]; /* edges of faces, fours far, fours tested, of these all apart */
+#define C2_STAGE(n, stmt) if (C2CollStage == (n)) { stmt; }
+#else
+#define C2_STAGE(n, stmt)
+#endif
+#ifndef CARPOCALYPSE2_MATCHING
+/* Collision of a shape with the track's faces: every edge of the shape was swept against every edge of every
+ * face near the car, wherever they were (the original marks the faces outside the shape's box, and clears the
+ * mark again). The boxes below leave out pairs that are 0.02 apart or more, which cannot touch (the original's own
+ * tolerance is 0.002; a car is about 0.25 wide): the contacts stay the same, bit for bit. Only for (nearly) parallel edges the original's answer is rounding noise, which
+ * may be a contact at any distance: those pairs are always tested (c2_moving_edge.parallel). So are the
+ * corners of a face against the shape: they do touch from outside the shape's box (track 16).
+ * C2_TEST_OFF bit 131072: 0.1, and no test against the edges' lines (c2_edge_apart.h). Bit 2048: off. C2_TEST_COLLCHECK=1: works out the pairs left out too and
+ * counts the ones that touch after all (must be 0). */
+#define C2_COLL_FACES 300
+#define C2_COLL_EDGES 256
+#define C2_COLL_MARGIN c2_coll_margin
+static float c2_coll_margin = 0.02f;
+static int c2_coll_lines = 1;
+typedef struct { float lo[3], hi[3]; } c2_box;
+typedef struct { c2_box box; float move[3], along[3], turn[3], parallel; } c2_moving_edge;
+c2_box C2CollFaceBox[C2_COLL_FACES];
+int C2CollFacesOn, C2CollCheck;
+unsigned C2CollStats[5]; /* rays left out / tested, edges left out / tested, mistakes */
+static c2_moving_edge c2_coll_edges[C2_COLL_EDGES];
+static int c2_coll_edges_on;
+/* Work the original does for nothing (C2_TEST_OFF bit 32768: do it): rays of a shape that is nowhere near a face,
+ * the table of moving edges when no edge of a face comes close, the second cast of every corner of a face (each is the
+ * end of one edge and the start of the next), and marks in FUN_00423320 that are cleared again at once. */
+static int c2_coll_quick;
+static int c2_coll_near_still, c2_coll_near_moving; /* the shape at the start of the step / during it is near a face */
+static const tCollision_shape_test_data* c2_coll_shape; /* the edge table is still to be made from this */
+typedef struct { const float* point; int hit; float t; br_vector3 position, normal; } c2_corner_cast;
+static c2_corner_cast c2_coll_corners[3];
+static int c2_coll_corner_count;
+#ifdef __vita__
+extern unsigned long long C2VitaGLTicksNS(void);
+unsigned C2CollTimes[8]; /* C2_TEST_COLLTIME=1, microseconds * 1000: faces, marks, points, shape, inside, points swept, edges */
+unsigned C2CollShapes, C2CollObjects;
+static int c2_coll_timing = -1;
+#define C2_COLL_T(n, stmt) do { if (c2_coll_timing > 0) { unsigned long long c2_t = C2VitaGLTicksNS(); stmt; \
+    C2CollTimes[n] += (unsigned)((C2VitaGLTicksNS() - c2_t) / 100); } else { stmt; } } while (0)
+#else
+#define C2_COLL_T(n, stmt) stmt
+#endif
+#ifdef __ARM_NEON
+/* The same edges by component, for C2CollEdgesApart: lo, hi, along, parallel. */
+static float c2_coll_lanes[21][C2_COLL_EDGES + 4]; /* and the hull's middle, move, turn; for C2CollEdgesFar: the squared
+                                                    * radius of a ball round the middle that the edge never leaves (margin
+                                                    * included), and the length squared of the edge less .parallel */
+#endif
+
+/* check mode: the first mistakes of every kind (0 ray, 1 edges) */
+void C2CollMistake(int pKind, const c2_box* a, const c2_box* b, float pT, const float* pMore) {
+#ifdef __vita__
+    static int logged[2];
+    extern void C2VitaLog(const char* format, ...);
+    if (logged[pKind]++ < 12) {
+        C2VitaLog("COLL MISTAKE kind=%d t=%f a=%.3f,%.3f,%.3f..%.3f,%.3f,%.3f b=%.3f,%.3f,%.3f..%.3f,%.3f,%.3f\n", pKind, (double)pT,
+            (double)a->lo[0], (double)a->lo[1], (double)a->lo[2], (double)a->hi[0], (double)a->hi[1], (double)a->hi[2],
+            (double)b->lo[0], (double)b->lo[1], (double)b->lo[2], (double)b->hi[0], (double)b->hi[1], (double)b->hi[2]);
+        if (pMore != NULL) {
+            C2VitaLog("COLL MISTAKE face edge=%.4f,%.4f,%.4f along=%.4f,%.4f,%.4f move=%.4f,%.4f,%.4f turn=%.4f,%.4f,%.4f\n",
+                (double)pMore[0], (double)pMore[1], (double)pMore[2], (double)pMore[3], (double)pMore[4], (double)pMore[5],
+                (double)pMore[6], (double)pMore[7], (double)pMore[8], (double)pMore[9], (double)pMore[10], (double)pMore[11]);
+        }
+    }
+#endif
+}
+
+static int C2CollOn(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* off = getenv("C2_TEST_OFF");
+        on = off == NULL || !(atoi(off) & 2048);
+        C2CollCheck = getenv("C2_TEST_COLLCHECK") != NULL;
+        c2_coll_quick = on && !C2CollCheck && (off == NULL || !(atoi(off) & 32768));
+        if (off != NULL && (atoi(off) & 131072)) {
+            c2_coll_lines = 0;
+            c2_coll_margin = 0.1f;
+        }
+#ifdef __vita__
+        c2_coll_timing = getenv("C2_TEST_COLLTIME") != NULL;
+#endif
+    }
+    return on;
+}
+static void C2BoxOf(c2_box* pBox, const br_vector3* p, int pCount) {
+    int i, k;
+    for (k = 0; k < 3; k++) {
+        pBox->lo[k] = pBox->hi[k] = p[0].v[k];
+    }
+    for (i = 1; i < pCount; i++) {
+        for (k = 0; k < 3; k++) {
+            if (p[i].v[k] < pBox->lo[k]) pBox->lo[k] = p[i].v[k];
+            if (p[i].v[k] > pBox->hi[k]) pBox->hi[k] = p[i].v[k];
+        }
+    }
+}
+static void C2BoxWiden(c2_box* pBox) {
+    int k;
+    for (k = 0; k < 3; k++) {
+        pBox->lo[k] -= C2_COLL_MARGIN;
+        pBox->hi[k] += C2_COLL_MARGIN;
+    }
+}
+/* NaN: not apart */
+#define C2_APART(a, b) ((a)->lo[0] > (b)->hi[0] || (b)->lo[0] > (a)->hi[0] \
+    || (a)->lo[1] > (b)->hi[1] || (b)->lo[1] > (a)->hi[1] \
+    || (a)->lo[2] > (b)->hi[2] || (b)->lo[2] > (a)->hi[2])
+
+int C2CollRayApart(const br_vector3* pPosition, const br_vector3* pDirection, c2_box* pRay) {
+    br_vector3 ends[2];
+    int k;
+    ends[0] = *pPosition;
+    for (k = 0; k < 3; k++) {
+        ends[1].v[k] = pPosition->v[k] + pDirection->v[k];
+    }
+    C2BoxOf(pRay, ends, 2);
+    C2BoxWiden(pRay);
+    return 1;
+}
+static void C2CollFacesBegin(const tPhysics_object* pObject) {
+    int i;
+    C2CollFacesOn = c2_coll_edges_on = 0;
+    if (!C2CollOn() || pObject->box_face_end > C2_COLL_FACES) {
+        return;
+    }
+    for (i = pObject->box_face_start; i < pObject->box_face_end; i++) {
+        C2BoxOf(&C2CollFaceBox[i], gFace_list__car[i].v, 3);
+    }
+    C2CollFacesOn = 1;
+}
+/* The box of two points (0.1 wider) is near one of the object's faces. */
+static int C2CollNearFace(const tPhysics_object* pObject, const c2_box* pBox) {
+    int i;
+    for (i = pObject->box_face_start; i < pObject->box_face_end; i++) {
+        if (!C2_APART(&C2CollFaceBox[i], pBox)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+static int C2CollLineNearFace(const tPhysics_object* pObject, const br_vector3* pStart, const br_vector3* pEnd) {
+    c2_box box;
+    int k;
+    for (k = 0; k < 3; k++) {
+        box.lo[k] = (pStart->v[k] < pEnd->v[k] ? pStart->v[k] : pEnd->v[k]) - C2_COLL_MARGIN;
+        box.hi[k] = (pStart->v[k] < pEnd->v[k] ? pEnd->v[k] : pStart->v[k]) + C2_COLL_MARGIN;
+    }
+    return C2CollNearFace(pObject, &box);
+}
+static void C2CollEdgesBegin(const tCollision_shape_test_data* pData);
+static void C2CollShapeBegin(const tPhysics_object* pObject, const tCollision_shape_test_data* pData) {
+    c2_box still, moving;
+    int k;
+    c2_coll_edges_on = 0;
+    c2_coll_shape = NULL;
+    c2_coll_corner_count = 0;
+    c2_coll_near_still = c2_coll_near_moving = 1;
+    if (!C2CollFacesOn || !c2_coll_quick || pData->point_count <= 0 || pData->point_count > 64) {
+        C2CollEdgesBegin(pData);
+        return;
+    }
+    C2BoxOf(&still, &pData->points[0], pData->point_count);
+    C2BoxOf(&moving, &pData->points[64], pData->point_count);
+    C2BoxWiden(&still);
+    C2BoxWiden(&moving);
+    for (k = 0; k < 3; k++) {
+        if (still.lo[k] < moving.lo[k]) moving.lo[k] = still.lo[k];
+        if (still.hi[k] > moving.hi[k]) moving.hi[k] = still.hi[k];
+    }
+    c2_coll_near_moving = C2CollNearFace(pObject, &moving);
+    c2_coll_near_still = c2_coll_near_moving && C2CollNearFace(pObject, &still);
+    c2_coll_shape = pData;
+}
+static void C2MovingEdgeLines(c2_moving_edge* e, const br_vector3* a, const br_vector3* b) {
+    int k;
+    for (k = 0; k < 3; k++) {
+        e->move[k] = a[64].v[k] - a[0].v[k];
+        e->along[k] = b[0].v[k] - a[0].v[k];
+        e->turn[k] = (b[64].v[k] - a[64].v[k]) - e->along[k];
+    }
+}
+#ifdef __ARM_NEON
+static const br_vector3* c2_coll_points; /* the edges of c2_coll_edges are worked out when needed, from these */
+static const tPolyhedron_edge_indexes* c2_coll_indexes;
+static void C2Lanes(float* pX, float* pY, float* pZ, const float32x4_t* v) {
+    float32x4x2_t a = vtrnq_f32(v[0], v[1]), b = vtrnq_f32(v[2], v[3]);
+    vst1q_f32(pX, vcombine_f32(vget_low_f32(a.val[0]), vget_low_f32(b.val[0])));
+    vst1q_f32(pY, vcombine_f32(vget_low_f32(a.val[1]), vget_low_f32(b.val[1])));
+    vst1q_f32(pZ, vcombine_f32(vget_high_f32(a.val[0]), vget_high_f32(b.val[0])));
+}
+/* What C2CollEdgesBegin puts in the lanes, four edges at a time. The loads take the float after the point along
+ * (points[] is followed by other fields). */
+/* A little more than the square root. */
+static float32x4_t C2SqrtUp(float32x4_t x) {
+    float32x4_t e;
+    x = vaddq_f32(x, vdupq_n_f32(1e-12f));
+    e = vrsqrteq_f32(x);
+    e = vmulq_f32(e, vrsqrtsq_f32(vmulq_f32(x, e), e));
+    return vmulq_n_f32(vmulq_f32(x, e), 1.01f);
+}
+static void C2CollLanesBegin(const tCollision_shape_test_data* pData, float pMargin) {
+    int i, j;
+    float32x4_t margin = vdupq_n_f32(pMargin);
+    c2_coll_points = pData->points;
+    c2_coll_indexes = pData->edges;
+    for (i = 0; i < pData->edge_count; i += 4) {
+        float32x4_t lo[4], hi[4], along[4], middle[4], move[4], turn[4], sum, turns, moves, reach, parallel;
+        for (j = 0; j < 4; j++) {
+            int edge = i + j < pData->edge_count ? i + j : pData->edge_count - 1;
+            const br_vector3* a = &pData->points[pData->edges[edge].index1];
+            const br_vector3* b = &pData->points[pData->edges[edge].index2];
+            float32x4_t a0 = vld1q_f32(a[0].v), a1 = vld1q_f32(a[64].v), b0 = vld1q_f32(b[0].v), b1 = vld1q_f32(b[64].v);
+            lo[j] = vsubq_f32(vminq_f32(vminq_f32(a0, a1), vminq_f32(b0, b1)), margin);
+            hi[j] = vaddq_f32(vmaxq_f32(vmaxq_f32(a0, a1), vmaxq_f32(b0, b1)), margin);
+            move[j] = vsubq_f32(a1, a0);
+            along[j] = vsubq_f32(b0, a0);
+            turn[j] = vsubq_f32(vsubq_f32(b1, a1), along[j]);
+            middle[j] = vmlaq_n_f32(vmlaq_n_f32(a0, vaddq_f32(along[j], move[j]), .5f), turn[j], .25f);
+        }
+        C2Lanes(&c2_coll_lanes[0][i], &c2_coll_lanes[1][i], &c2_coll_lanes[2][i], lo);
+        C2Lanes(&c2_coll_lanes[3][i], &c2_coll_lanes[4][i], &c2_coll_lanes[5][i], hi);
+        C2Lanes(&c2_coll_lanes[6][i], &c2_coll_lanes[7][i], &c2_coll_lanes[8][i], along);
+        C2Lanes(&c2_coll_lanes[10][i], &c2_coll_lanes[11][i], &c2_coll_lanes[12][i], middle);
+        C2Lanes(&c2_coll_lanes[13][i], &c2_coll_lanes[14][i], &c2_coll_lanes[15][i], move);
+        C2Lanes(&c2_coll_lanes[16][i], &c2_coll_lanes[17][i], &c2_coll_lanes[18][i], turn);
+        sum = turns = moves = vdupq_n_f32(0.f);
+        for (j = 6; j < 9; j++) sum = vmlaq_f32(sum, vld1q_f32(&c2_coll_lanes[j][i]), vld1q_f32(&c2_coll_lanes[j][i]));
+        for (j = 16; j < 19; j++) turns = vmlaq_f32(turns, vld1q_f32(&c2_coll_lanes[j][i]), vld1q_f32(&c2_coll_lanes[j][i]));
+        for (j = 13; j < 16; j++) moves = vmlaq_f32(moves, vld1q_f32(&c2_coll_lanes[j][i]), vld1q_f32(&c2_coll_lanes[j][i]));
+        parallel = vmlaq_n_f32(vmulq_n_f32(sum, 0.0005f), turns, 4.f);
+        vst1q_f32(&c2_coll_lanes[9][i], parallel);
+        reach = vaddq_f32(vmulq_n_f32(vaddq_f32(C2SqrtUp(sum), C2SqrtUp(moves)), .5f), vmulq_n_f32(C2SqrtUp(turns), .75f));
+        reach = vaddq_f32(reach, margin);
+        vst1q_f32(&c2_coll_lanes[19][i], vmulq_f32(reach, reach));
+        vst1q_f32(&c2_coll_lanes[20][i], vsubq_f32(sum, parallel));
+    }
+}
+#endif
+static void C2CollEdgesBegin(const tCollision_shape_test_data* pData) {
+    int i, k;
+    /* Looking for a place for the car: all points but the first move to the car's centre, so an edge keeps its
+     * direction and only shrinks. The original's test for the parallel moment (FUN_00425630) then has a sum of
+     * exactly 0 and never finds a contact, and the turn needs no reserve. */
+    int shrinks = gSensible_place_collect_active != 0;
+    float margin = shrinks ? 0.02f : C2_COLL_MARGIN;
+    c2_coll_edges_on = 0;
+    if (!C2CollFacesOn || pData->point_count <= 0 || pData->point_count > 64) {
+        return;
+    }
+    if (pData->edge_count > C2_COLL_EDGES || pData->edges == NULL) {
+        return;
+    }
+#ifdef __ARM_NEON
+    c2_coll_points = NULL;
+    if (!C2CollCheck && !shrinks) { /* the search for a place has its own rules below */
+        C2CollLanesBegin(pData, margin);
+        c2_coll_edges_on = 1;
+        return;
+    }
+#endif
+    for (i = 0; i < pData->edge_count; i++) {
+        c2_moving_edge* e = &c2_coll_edges[i];
+        const br_vector3* a = &pData->points[pData->edges[i].index1];
+        const br_vector3* b = &pData->points[pData->edges[i].index2];
+        for (k = 0; k < 3; k++) {
+            float lo = a[0].v[k], hi = lo;
+            if (a[64].v[k] < lo) lo = a[64].v[k];
+            if (a[64].v[k] > hi) hi = a[64].v[k];
+            if (b[0].v[k] < lo) lo = b[0].v[k];
+            if (b[0].v[k] > hi) hi = b[0].v[k];
+            if (b[64].v[k] < lo) lo = b[64].v[k];
+            if (b[64].v[k] > hi) hi = b[64].v[k];
+            e->box.lo[k] = lo - margin;
+            e->box.hi[k] = hi + margin;
+        }
+        C2MovingEdgeLines(e, a, b);
+        /* the edges' cross product must stay clear of 0 during the whole step: sine over 0.022 at its start,
+         * and at least twice what the turn can take away */
+        e->parallel = 0.0005f * (e->along[0] * e->along[0] + e->along[1] * e->along[1] + e->along[2] * e->along[2]);
+        if (!shrinks || pData->edges[i].index1 == 0 || pData->edges[i].index2 == 0) {
+            e->parallel += 4.f * (e->turn[0] * e->turn[0] + e->turn[1] * e->turn[1] + e->turn[2] * e->turn[2]);
+        }
+    }
+#ifdef __ARM_NEON
+    for (i = 0; i < pData->edge_count; i++) {
+        for (k = 0; k < 3; k++) {
+            c2_coll_lanes[k][i] = c2_coll_edges[i].box.lo[k];
+            c2_coll_lanes[3 + k][i] = c2_coll_edges[i].box.hi[k];
+            c2_coll_lanes[6 + k][i] = c2_coll_edges[i].along[k];
+            c2_coll_lanes[10 + k][i] = pData->points[pData->edges[i].index1].v[k]
+                + (c2_coll_edges[i].along[k] + c2_coll_edges[i].move[k]) * .5f + c2_coll_edges[i].turn[k] * .25f;
+            c2_coll_lanes[13 + k][i] = c2_coll_edges[i].move[k];
+            c2_coll_lanes[16 + k][i] = c2_coll_edges[i].turn[k];
+        }
+        c2_coll_lanes[9][i] = c2_coll_edges[i].parallel;
+    }
+#endif
+    c2_coll_edges_on = 1;
+}
+#ifdef __ARM_NEON
+/* Whether C2CollEdgesApart would say so of all four moving edges from pFirst on: a cheaper answer that settles most.
+ * The ball round each edge's middle stays off the line through pStart in the direction of pUnit (length 1; NaN: no),
+ * and the edge is not (nearly) parallel to it. The factor is for the rounding of the two squares. */
+static int C2CollEdgesFar(int pFirst, const float* pStart, const float* pUnit) {
+    float32x4_t x = vsubq_f32(vld1q_f32(&c2_coll_lanes[10][pFirst]), vdupq_n_f32(pStart[0]));
+    float32x4_t y = vsubq_f32(vld1q_f32(&c2_coll_lanes[11][pFirst]), vdupq_n_f32(pStart[1]));
+    float32x4_t z = vsubq_f32(vld1q_f32(&c2_coll_lanes[12][pFirst]), vdupq_n_f32(pStart[2]));
+    float32x4_t along = vmulq_n_f32(x, pUnit[0]), turn = vmulq_n_f32(vld1q_f32(&c2_coll_lanes[6][pFirst]), pUnit[0]);
+    float32x4_t far = vmulq_f32(x, x);
+    uint32x4_t apart;
+    uint32x2_t both;
+    along = vmlaq_n_f32(along, y, pUnit[1]);
+    turn = vmlaq_n_f32(turn, vld1q_f32(&c2_coll_lanes[7][pFirst]), pUnit[1]);
+    far = vmlaq_f32(far, y, y);
+    along = vmlaq_n_f32(along, z, pUnit[2]);
+    turn = vmlaq_n_f32(turn, vld1q_f32(&c2_coll_lanes[8][pFirst]), pUnit[2]);
+    far = vmlaq_f32(far, z, z);
+    apart = C2Greater4(vsubq_f32(vmulq_n_f32(far, 0.999998f), vld1q_f32(&c2_coll_lanes[19][pFirst])), vmulq_f32(along, along));
+    apart = vandq_u32(apart, C2Greater4(vld1q_f32(&c2_coll_lanes[20][pFirst]), vmulq_f32(turn, turn)));
+    both = vand_u32(vget_low_u32(apart), vget_high_u32(apart));
+    return vget_lane_u32(vpmin_u32(both, both), 0) != 0;
+}
+#endif
+/* Which of the four moving edges from pFirst on cannot touch the edge of a face with this box and direction
+ * (a bit each; bits past the last edge mean nothing). */
+static unsigned C2CollEdgesApart(int pFirst, const c2_box* pBox, const float* pStart, const float* pDirection, float pLength2) {
+#ifdef __ARM_NEON
+    uint32x4_t apart = vdupq_n_u32(0);
+    float32x4_t ax = vld1q_f32(&c2_coll_lanes[6][pFirst]);
+    float32x4_t ay = vld1q_f32(&c2_coll_lanes[7][pFirst]);
+    float32x4_t az = vld1q_f32(&c2_coll_lanes[8][pFirst]);
+    float32x4_t x, y, z;
+    uint32x2_t bits;
+    static const uint32_t lanes[4] = { 1, 2, 4, 8 };
+    int k;
+    for (k = 0; k < 3; k++) {
+        apart = vorrq_u32(apart, C2Greater4(vld1q_f32(&c2_coll_lanes[k][pFirst]), vdupq_n_f32(pBox->hi[k])));
+        apart = vorrq_u32(apart, C2Greater4(vdupq_n_f32(pBox->lo[k]), vld1q_f32(&c2_coll_lanes[3 + k][pFirst])));
+    }
+    x = vmlsq_n_f32(vmulq_n_f32(ay, pDirection[2]), az, pDirection[1]);
+    y = vmlsq_n_f32(vmulq_n_f32(az, pDirection[0]), ax, pDirection[2]);
+    z = vmlsq_n_f32(vmulq_n_f32(ax, pDirection[1]), ay, pDirection[0]);
+    apart = vandq_u32(apart, C2Greater4(vmlaq_f32(vmlaq_f32(vmulq_f32(x, x), y, y), z, z),
+        vmulq_n_f32(vld1q_f32(&c2_coll_lanes[9][pFirst]), pLength2)));
+    if (c2_coll_lines && gSensible_place_collect_active == 0) {
+        float32x4_t p[3], d[3], c[3], a[3], m[3], t[3];
+        for (k = 0; k < 3; k++) {
+            p[k] = vdupq_n_f32(pStart[k]);
+            d[k] = vdupq_n_f32(pDirection[k]);
+            a[k] = vld1q_f32(&c2_coll_lanes[6 + k][pFirst]);
+            c[k] = vld1q_f32(&c2_coll_lanes[10 + k][pFirst]);
+            m[k] = vld1q_f32(&c2_coll_lanes[13 + k][pFirst]);
+            t[k] = vld1q_f32(&c2_coll_lanes[16 + k][pFirst]);
+        }
+        apart = vorrq_u32(apart, C2EdgesApart4(p, d, c, a, m, t, vld1q_f32(&c2_coll_lanes[9][pFirst]), C2_COLL_MARGIN));
+    }
+    apart = vandq_u32(apart, vld1q_u32(lanes));
+    bits = vorr_u32(vget_low_u32(apart), vget_high_u32(apart));
+    return vget_lane_u32(vpadd_u32(bits, bits), 0);
+#else
+    unsigned result = 0;
+    int i;
+    for (i = 0; i < 4 && pFirst + i < C2_COLL_EDGES; i++) {
+        const c2_moving_edge* e = &c2_coll_edges[pFirst + i];
+        if (C2_APART(&e->box, pBox)) {
+            float x = pDirection[2] * e->along[1] - pDirection[1] * e->along[2];
+            float y = pDirection[0] * e->along[2] - pDirection[2] * e->along[0];
+            float z = pDirection[1] * e->along[0] - pDirection[0] * e->along[1];
+            if (x * x + y * y + z * z > pLength2 * e->parallel) {
+                result |= 1u << i;
+            }
+        }
+    }
+    return result;
+#endif
+}
+static void C2CollFacesEnd(void) {
+    C2CollFacesOn = c2_coll_edges_on = 0;
+    c2_coll_shape = NULL;
+}
+#endif
 // C2PORT-NONMATCHING: best 29.57% | difftest PASS 2000 trials (spec difftest/specs/004228b0_FUN_004228b0.json) | reason VC5 stack/register allocation
 // FUNCTION: CARMA2_HW 0x004228b0
 int C2_HOOK_FASTCALL FUN_004228b0(tPhysics_object* pObject, void* pCollision_buffer, int pIndex) {
@@ -680,6 +1083,7 @@ int C2_HOOK_FASTCALL FUN_004228b0(tPhysics_object* pObject, void* pCollision_buf
     int has_collision;
     int has_any_collision;
     int point_index;
+    int sphere_count;
     register int result_index;
     register tPhysics_shape* pShape;
     tFace_ref* closest_face;
@@ -708,11 +1112,30 @@ int C2_HOOK_FASTCALL FUN_004228b0(tPhysics_object* pObject, void* pCollision_buf
     }
     BrMatrix34LPInverse(&inverse_actor_matrix, &pObject->actor->t.t.mat);
     BrMatrix34Mul(&object_to_actor_matrix, &pObject->transform_matrix, &inverse_actor_matrix);
+#ifndef CARPOCALYPSE2_MATCHING
+    C2_COLL_T(0, C2CollFacesBegin(pObject));
+#ifdef __vita__
+    C2CollObjects++;
+#endif
+#endif
 
+    C2_STAGE(1, return 0)
     for (; pShape != NULL; pShape = pShape->common.next) {
+#ifndef CARPOCALYPSE2_MATCHING
+        int marked;
+        C2_COLL_T(1, marked = FUN_00423320(pObject, pShape, &object_to_actor_matrix));
+        if (!marked) {
+            continue;
+        }
+#ifdef __vita__
+        C2CollShapes++;
+#endif
+#else
         if (!FUN_00423320(pObject, pShape, &object_to_actor_matrix)) {
             continue;
         }
+#endif
+        C2_STAGE(2, continue)
         if (gSensible_place_collect_active != 0) {
             pShape_transform = &pObject->transform_matrix;
         } else {
@@ -774,7 +1197,13 @@ int C2_HOOK_FASTCALL FUN_004228b0(tPhysics_object* pObject, void* pCollision_buf
             }
         }
 
+        C2_STAGE(3, continue)
         if (pShape->common.type == kCollisionShapeType_Sphere) {
+#ifndef CARPOCALYPSE2_MATCHING
+            C2CollFacesEnd();
+            C2CollFacesBegin(pObject);
+#endif
+            sphere_count = collision_count;
             closest_distance = 2.0f;
             closest_face = NULL;
             for (point_index = pObject->box_face_start; point_index < pObject->box_face_end; point_index++) {
@@ -789,34 +1218,44 @@ int C2_HOOK_FASTCALL FUN_004228b0(tPhysics_object* pObject, void* pCollision_buf
             if (closest_distance <= gFLOAT_0058996c) {
                 BrMatrix34TApplyV(&world_point, &object_center, pShape_transform);
                 BrMatrix34TApplyV(&local_point, &object_center, &pObject->actor->t.t.mat);
-                closest_normal.v[0] = pShape->sphere.sphere.center.v[0] - pShape->sphere.sphere.radius * world_point.v[0];
-                closest_normal.v[1] = pShape->sphere.sphere.center.v[1] - pShape->sphere.sphere.radius * world_point.v[1];
-                closest_normal.v[2] = pShape->sphere.sphere.center.v[2] - pShape->sphere.sphere.radius * world_point.v[2];
-                collision_count = FUN_00422fe0((float*)((tU8*)pCollision_buffer + pIndex * 0x60), (float*)&closest_normal,
-                        closest_distance, (float*)&object_center, 0, collision_count, pObject, 3,
+                closest_normal.v[0] = pShape->sphere.sphere.center.v[0] - pShape->sphere.sphere.radius * local_point.v[0];
+                closest_normal.v[1] = pShape->sphere.sphere.center.v[1] - pShape->sphere.sphere.radius * local_point.v[1];
+                closest_normal.v[2] = pShape->sphere.sphere.center.v[2] - pShape->sphere.sphere.radius * local_point.v[2];
+                sphere_count = FUN_00422fe0((float*)((tU8*)pCollision_buffer + pIndex * 0x60), (float*)&closest_normal,
+                        closest_distance, (float*)&world_point, 0, sphere_count, pObject, 3,
                         closest_face, NULL);
             }
-            has_collision = collision_count;
-            result_index = FUN_00423c00(pObject, &pShape->sphere.sphere.radius,
-                    (tU8*)pCollision_buffer + pIndex * 0x60, collision_count, 0x28 - pIndex,
+            sphere_count = FUN_00423c00(pObject, &pShape->sphere.sphere.radius,
+                    (tU8*)pCollision_buffer + pIndex * 0x60, sphere_count, 0x28 - pIndex,
                     &shape_data.points[0], &shape_data.points[64], scratch);
-            collision_count = has_collision + (has_collision < result_index);
+            collision_count += collision_count < sphere_count;
         } else {
+#ifndef CARPOCALYPSE2_MATCHING
+            C2_COLL_T(3, C2CollShapeBegin(pObject, &shape_data));
+#else
+#define C2_COLL_T(n, stmt) stmt
+#endif
+            C2_STAGE(4, continue)
             has_collision = 0;
             if (pObject->field_0xed != 0) {
-                collision_count = FUN_004236a0(pObject, pShape, (tU8*)pCollision_buffer + pIndex * 0x60, collision_count,
-                        0x28 - pIndex, &shape_data, scratch, &has_collision);
+                C2_COLL_T(4, collision_count = FUN_004236a0(pObject, pShape, (tU8*)pCollision_buffer + pIndex * 0x60, collision_count,
+                        0x28 - pIndex, &shape_data, scratch, &has_collision));
             }
+            C2_STAGE(5, continue)
             has_any_collision |= has_collision;
-            collision_count = FUN_00423ed0(pObject, pShape, (tU8*)pCollision_buffer + pIndex * 0x60, collision_count,
-                    0x28 - pIndex, &shape_data, scratch);
+            C2_COLL_T(5, collision_count = FUN_00423ed0(pObject, pShape, (tU8*)pCollision_buffer + pIndex * 0x60, collision_count,
+                    0x28 - pIndex, &shape_data, scratch));
+            C2_STAGE(6, continue)
             if (has_collision == 0) {
-                collision_count = FUN_00424140(pObject, pShape, (tPhysics_shape*)((tU8*)pCollision_buffer + pIndex * 0x60),
-                        collision_count, 0x28 - pIndex, (tU8*)&shape_data, (undefined4)scratch);
+                C2_COLL_T(6, collision_count = FUN_00424140(pObject, pShape, (tPhysics_shape*)((tU8*)pCollision_buffer + pIndex * 0x60),
+                        collision_count, 0x28 - pIndex, (tU8*)&shape_data, (undefined4)scratch));
             }
         }
     }
 
+#ifndef CARPOCALYPSE2_MATCHING
+    C2CollFacesEnd();
+#endif
     pObject->field_0xed = (tU8)has_any_collision;
     if (collision_count == 0) {
         return 0;
@@ -921,6 +1360,13 @@ int C2_HOOK_FASTCALL FUN_00423320(tPhysics_object* pCar, tPhysics_shape* pPart, 
                 face->flags |= 0x80;
                 continue;
             }
+#ifndef CARPOCALYPSE2_MATCHING
+            if (c2_coll_quick) {
+                face->flags &= ~0x80;
+                face_count++;
+                continue;
+            }
+#endif
             for (axis = 0; axis < 3; axis++) {
                 float* axis_orientation;
                 axis_orientation = orientation + axis * 3;
@@ -973,6 +1419,11 @@ int C2_HOOK_FASTCALL FUN_004236a0(tPhysics_object* pObject, tPhysics_shape* pSha
     if (pShape->common.type == kCollisionShapeType_Sphere) {
         return pCollision_count;
     }
+#ifndef CARPOCALYPSE2_MATCHING
+    if (c2_coll_shape != NULL && !c2_coll_near_still) {
+        return pCollision_count;
+    }
+#endif
 
     faces = &gFace_list__car[pObject->box_face_start];
     face_count = pObject->box_face_end - pObject->box_face_start;
@@ -1009,6 +1460,11 @@ int C2_HOOK_FASTCALL FUN_004236a0(tPhysics_object* pObject, tPhysics_shape* pSha
         edge = &pShape_data->edges[edge_index];
         edge_start = &pShape_data->points[edge->index1];
         edge_end = &pShape_data->points[edge->index2];
+#ifndef CARPOCALYPSE2_MATCHING
+        if (c2_coll_shape != NULL && !C2CollLineNearFace(pObject, edge_start, edge_end)) {
+            continue;
+        }
+#endif
         forward.v[0] = edge_end->v[0] - edge_start->v[0];
         forward.v[1] = edge_end->v[1] - edge_start->v[1];
         forward.v[2] = edge_end->v[2] - edge_start->v[2];
@@ -1095,7 +1551,7 @@ int C2_HOOK_FASTCALL FUN_004236a0(tPhysics_object* pObject, tPhysics_shape* pSha
                         pShape_data->point_flags[edge->index1] = 1;
                         hit = &reverse_hit;
                         normal = &reverse_normal;
-                        hit_face = reverse_face;
+                        hit_face = forward_face;
                     }
                 } else {
                     continue;
@@ -1112,7 +1568,7 @@ int C2_HOOK_FASTCALL FUN_004236a0(tPhysics_object* pObject, tPhysics_shape* pSha
             + (hit->v[1] - world_hit.v[1]) * normal->v[1]
             + (hit->v[2] - world_hit.v[2]) * normal->v[2];
         if (gFLOAT_00589978 < center_distance) {
-            BrMatrix34TApplyV(&world_normal, normal, &pObject->actor->t.t.mat);
+            BrMatrix34TApplyV(&world_normal, normal, &pObject->transform_matrix);
             pCollision_count = FUN_00422fe0((float*)pCollision_slot, (float*)&object_local_hit, gFLOAT_00589978,
                     (float*)&world_normal, *(undefined4*)&center_distance, pCollision_count, pObject, 1, hit_face, NULL);
         }
@@ -1151,6 +1607,11 @@ int C2_HOOK_FASTCALL FUN_00423ed0(tPhysics_object* pObject, tPhysics_shape* pSha
             tFace_ref* face;
 
             point = &pShape_data->points[point_index];
+#ifndef CARPOCALYPSE2_MATCHING
+            if (c2_coll_shape != NULL && (!c2_coll_near_moving || !C2CollLineNearFace(pObject, point, &point[64]))) {
+                continue;
+            }
+#endif
             direction.v[0] = pShape_data->points[64 + point_index].v[0] - point->v[0];
             direction.v[1] = pShape_data->points[64 + point_index].v[1] - point->v[1];
             direction.v[2] = pShape_data->points[64 + point_index].v[2] - point->v[2];
@@ -1639,6 +2100,12 @@ check_t:
     }
 
 fallback:
+#ifndef CARPOCALYPSE2_MATCHING
+    /* a car's place being looked for: FUN_00425630 finds nothing when the sum of these is 0 */
+    if (cross1.v[0] == -cross2.v[0] && cross1.v[1] == -cross2.v[1] && cross1.v[2] == -cross2.v[2]) {
+        return 0;
+    }
+#endif
     return FUN_00425630(&cross1, &cross2, (const br_vector3*)p1, (const br_vector3*)p2, (const br_vector3*)p3, (const br_vector3*)p4,
         (const br_vector3*)p5, (const br_vector3*)p6, p7, p8, (const tPhysics_object*)p9, (const tPhysics_object*)p10);
 }
@@ -1683,6 +2150,39 @@ int C2_HOOK_FASTCALL FUN_00424140(tPhysics_object* pObject, tPhysics_shape* pBou
     }
     return pCollision_count;
 }
+
+#ifndef CARPOCALYPSE2_MATCHING
+static int C2CastCorner(const float* pPoint, const br_vector3* pStart, const br_vector3* pEnd, const tPhysics_shape* pShape, br_vector3* pPosition, br_vector3* pNormal, float* pT) {
+    c2_corner_cast* c;
+    int i;
+
+    if (!c2_coll_quick) {
+        return CastRayAgainstShape(pStart, pEnd, pShape, pPosition, pNormal, pT);
+    }
+    for (i = 0; i < c2_coll_corner_count; i++) {
+        c = &c2_coll_corners[i];
+        if (c->point == pPoint) {
+            *pPosition = c->position;
+            *pNormal = c->normal;
+            *pT = c->t;
+            return c->hit;
+        }
+    }
+    if (c2_coll_corner_count == 3) { /* the next face */
+        c2_coll_corner_count = 0;
+    }
+    c = &c2_coll_corners[c2_coll_corner_count++];
+    c->point = pPoint;
+    c->hit = CastRayAgainstShape(pStart, pEnd, pShape, pPosition, pNormal, pT);
+    c->position = *pPosition;
+    c->normal = *pNormal;
+    c->t = *pT;
+    return c->hit;
+}
+#define C2_CAST_CORNER(point, start, end, shape, position, normal, t) C2CastCorner(point, start, end, shape, position, normal, t)
+#else
+#define C2_CAST_CORNER(point, start, end, shape, position, normal, t) CastRayAgainstShape(start, end, shape, position, normal, t)
+#endif
 
 #pragma auto_inline(off)
 #pragma warning(disable : 4244)
@@ -1799,6 +2299,7 @@ int C2_HOOK_FASTCALL FUN_00424270(float* pStart, float* pEnd, int* volatile para
         pfVar9++;
         pfVar5 += 3;
         if (iVar7 > 2) {
+            C2_STAGE(7, return param_6)
             local_130 = pEnd;
             if (*(char*)((tU8*)param_3 + 0xed) == 0) {
                 if (local_168 != 0) {
@@ -1810,7 +2311,7 @@ int C2_HOOK_FASTCALL FUN_00424270(float* pStart, float* pEnd, int* volatile para
                     local_15c = pStart[1] - *(float*)(*(int*)param_3 + 0x54);
                     local_158 = pStart[2] - *(float*)(*(int*)param_3 + 0x58);
                     BrMatrix34TApplyV((br_vector3*)local_f0, (br_vector3*)&local_160, (br_matrix34*)(*(int*)param_3 + 0x2c));
-                    iVar7 = CastRayAgainstShape((br_vector3*)local_fc, (br_vector3*)local_f0, (tPhysics_shape*)param_4, (br_vector3*)local_120, (br_vector3*)local_108, &local_170);
+                    iVar7 = C2_CAST_CORNER(pStart, (br_vector3*)local_fc, (br_vector3*)local_f0, (tPhysics_shape*)param_4, (br_vector3*)local_120, (br_vector3*)local_108, &local_170);
                     if (0 < iVar7) {
                         if (0x40 < iVar7) {
                             local_170 = 1.1f;
@@ -1827,7 +2328,7 @@ int C2_HOOK_FASTCALL FUN_00424270(float* pStart, float* pEnd, int* volatile para
                     local_144 = pEnd[1] - *(float*)(*(int*)param_3 + 0x54);
                     local_140 = pEnd[2] - *(float*)(*(int*)param_3 + 0x58);
                     BrMatrix34TApplyV((br_vector3*)local_120, (br_vector3*)&local_148, (br_matrix34*)(*(int*)param_3 + 0x2c));
-                    iVar7 = CastRayAgainstShape((br_vector3*)local_108, (br_vector3*)local_120, (tPhysics_shape*)param_4, (br_vector3*)local_f0, (br_vector3*)local_fc, &local_170);
+                    iVar7 = C2_CAST_CORNER(pEnd, (br_vector3*)local_108, (br_vector3*)local_120, (tPhysics_shape*)param_4, (br_vector3*)local_f0, (br_vector3*)local_fc, &local_170);
                     if (0 < iVar7) {
                         if (0x40 < iVar7) {
                             local_170 = 1.1f;
@@ -1839,6 +2340,7 @@ int C2_HOOK_FASTCALL FUN_00424270(float* pStart, float* pEnd, int* volatile para
             local_114 = pEnd[0] - *pStart;
             local_110 = pEnd[1] - pStart[1];
             local_10c = pEnd[2] - pStart[2];
+            C2_STAGE(8, return param_6)
             uVar8 = 0;
             local_c0 = param_7;
             local_60 = param_7;
@@ -1846,6 +2348,81 @@ int C2_HOOK_FASTCALL FUN_00424270(float* pStart, float* pEnd, int* volatile para
             *(tU32*)&local_16c = 0xffffffff;
             local_170 = 0.0f;
             local_6c = gFLOAT_00589968;
+#ifndef CARPOCALYPSE2_MATCHING
+            if (c2_coll_shape != NULL) {
+                C2CollEdgesBegin(c2_coll_shape);
+                c2_coll_shape = NULL;
+            }
+            C2_STAGE(10, return param_6)
+            C2_STAGE(0, C2CollStageCount[0]++)
+            if (c2_coll_edges_on) {
+                c2_box box;
+                int edge, k;
+                int edges = *(tU16*)((tU8*)param_8 + 0x702);
+                unsigned four = 0;
+                float length2 = local_114 * local_114 + local_110 * local_110 + local_10c * local_10c;
+                for (k = 0; k < 3; k++) {
+                    box.lo[k] = pStart[k] < pEnd[k] ? pStart[k] : pEnd[k];
+                    box.hi[k] = pStart[k] < pEnd[k] ? pEnd[k] : pStart[k];
+                }
+#ifdef __ARM_NEON
+                float unit[3];
+                int quick = c2_coll_points != NULL && c2_coll_lines;
+                if (quick) {
+                    float length = 1.f / sqrtf(length2);
+                    unit[0] = local_114 * length;
+                    unit[1] = local_110 * length;
+                    unit[2] = local_10c * length;
+                }
+#endif
+                for (edge = 0; edge < edges; edge++) {
+                    c2_moving_edge* e = &c2_coll_edges[edge];
+                    int apart;
+#ifdef __ARM_NEON
+                    if (quick && (edge & 3) == 0 && C2CollEdgesFar(edge, pStart, unit)) {
+                        C2_STAGE(0, C2CollStageCount[1]++)
+                        C2CollStats[2] += edges - edge < 4 ? edges - edge : 4;
+                        edge += 3;
+                        continue;
+                    }
+#endif
+                    if ((edge & 3) == 0) {
+                        four = C2CollEdgesApart(edge, &box, pStart, &local_114, length2);
+                        C2_STAGE(0, C2CollStageCount[2]++; C2CollStageCount[3] += (four & 15) == 15)
+                    }
+                    apart = (four >> (edge & 3)) & 1;
+                    C2CollStats[apart ? 2 : 3]++;
+                    if (apart && !C2CollCheck) {
+                        continue;
+                    }
+                    C2_STAGE(11, continue)
+#ifdef __ARM_NEON
+                    if (c2_coll_points != NULL) {
+                        C2MovingEdgeLines(e, &c2_coll_points[c2_coll_indexes[edge].index1], &c2_coll_points[c2_coll_indexes[edge].index2]);
+                    }
+#endif
+                    pfVar9 = (float*)((tU8*)param_8 + (tU32)*(tU8*)(*(tU32*)((tU8*)param_8 + 0x704) + edge * 2) * 0xc);
+                    iVar7 = FUN_00424990(pStart, &local_114, pfVar9, e->along, e->move, e->turn, (float*)((tU8*)local_cc + uVar8 * 0x60), param_6, (int)param_3, 0);
+                    if (iVar7 != 0) {
+                        if (apart) {
+                            float more[12];
+                            C2CollStats[4]++;
+                            for (k = 0; k < 3; k++) {
+                                more[k] = (&local_114)[k];
+                                more[3 + k] = e->along[k];
+                                more[6 + k] = e->move[k];
+                                more[9 + k] = e->turn[k];
+                            }
+                            C2CollMistake(1, &e->box, &box, local_cc[uVar8 * 0x18], more);
+                        }
+                        local_16c = (float)edge;
+                        if (local_cc[uVar8 * 0x18] < local_cc[(tU32)(uVar8 == 0) * 0x18]) {
+                            uVar8 = (tU32)(uVar8 == 0);
+                        }
+                    }
+                }
+            } else
+#endif
             if (*(tU16*)((tU8*)param_8 + 0x702) != 0) {
                 do {
                     uVar3 = (tU32)*(tU8*)(*(tU32*)((tU8*)param_8 + 0x704) + (int)local_170 * 2);
@@ -1873,6 +2450,7 @@ int C2_HOOK_FASTCALL FUN_00424270(float* pStart, float* pEnd, int* volatile para
                     pEnd = local_130;
                 } while ((int)local_170 < (int)(tU32)*(tU16*)((tU8*)param_8 + 0x702));
             }
+            C2_STAGE(9, return param_6)
             if (gFLOAT_00589968 <= local_cc[0]) {
                 return param_6;
             }

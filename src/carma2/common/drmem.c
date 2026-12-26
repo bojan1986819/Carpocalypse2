@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "sdl3/vita_modeljobs.h"
+#endif
 #include "drmem.h"
 
 #include "errors.h"
@@ -461,6 +464,10 @@ static int C2MemSite(void* pCaller, unsigned pType) {
 }
 
 void C2VitaMemTally(const char* pWhy) {
+#ifndef CARPOCALYPSE2_MATCHING
+    C2VitaMJBarrierSite(C2MJ_OTHER);
+    C2VitaMJAssertOwner();
+#endif
     static br_size_t last_bytes[256];
     struct mallinfo memory = mallinfo();
     br_size_t total = 0;
@@ -504,6 +511,23 @@ void C2VitaMemTally(const char* pWhy) {
 }
 #endif
 
+#ifdef __vita__
+/* Windows mostly hands out fresh pages full of zeros; malloc gives whatever the last owner left, and what
+ * that is depends on the sound threads. Cleared here, so a field the game forgets to set is always 0.
+ * C2_TEST_HEAPFILL=<byte> fills with another value (-1: leave the memory as it is) to find such fields. */
+static void C2MemFill(void* p, br_size_t size) {
+    static int fill = -2;
+
+    if (fill == -2) {
+        const char* text = getenv("C2_TEST_HEAPFILL");
+        fill = text != NULL ? atoi(text) : 0;
+    }
+    if (fill >= 0) {
+        memset(p, fill, size);
+    }
+}
+#endif
+
 // FUNCTION: CARMA2_HW 0x0044c8c0
 void* C2_HOOK_CDECL DRStdlibAllocate(br_size_t size, br_uint_8 type) {
     void* p;
@@ -533,10 +557,17 @@ void* C2_HOOK_CDECL DRStdlibAllocate(br_size_t size, br_uint_8 type) {
     }
     return NULL;
 #else
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    /* No waiting for the second core: malloc is safe between threads, nobody else knows the new block and
+     * the counters below are atomic. (Freeing waits: the block may still be drawn from.) */
+#endif
     if (size != 0) {
 #ifdef __vita__
         p = malloc(size + C2_MEM_HEADER);
         if (p == NULL) {
+#ifndef CARPOCALYPSE2_MATCHING
+            C2VitaMJBarrierSite(C2MJ_OTHER);
+#endif
             C2VitaPackCacheClear();
             p = malloc(size + C2_MEM_HEADER);
         }
@@ -548,12 +579,13 @@ void* C2_HOOK_CDECL DRStdlibAllocate(br_size_t size, br_uint_8 type) {
             header[3] = (br_uint_32)C2MemSite(gC2_mem_caller != NULL ? gC2_mem_caller : __builtin_return_address(0), type);
             gC2_mem_caller = NULL;
             if ((int)header[3] >= 0) {
-                gC2_mem_sites[header[3]].bytes += size;
-                gC2_mem_sites[header[3]].blocks++;
+                __atomic_fetch_add(&gC2_mem_sites[header[3]].bytes, size, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&gC2_mem_sites[header[3]].blocks, 1, __ATOMIC_RELAXED);
             }
-            gC2_mem_bytes[type] += size;
-            gC2_mem_blocks[type]++;
+            __atomic_fetch_add(&gC2_mem_bytes[type], size, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&gC2_mem_blocks[type], 1, __ATOMIC_RELAXED);
             p = (char*)p + C2_MEM_HEADER;
+            C2MemFill(p, size);
         }
 #else
         p = malloc(size);
@@ -582,15 +614,19 @@ void C2_HOOK_CDECL DRStdlibFree(void* mem) {
     }
     HeapFree(GetProcessHeap(), 0, mem);
 #elif defined(__vita__)
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_FREE);
+    C2VitaMJAssertOwner();
+#endif
     {
         br_uint_32* header = (br_uint_32*)((char*)mem - C2_MEM_HEADER);
         if (header[0] == C2_MEM_MAGIC) {
             header[0] = 0;
-            gC2_mem_bytes[header[2] & 0xff] -= header[1];
-            gC2_mem_blocks[header[2] & 0xff]--;
+            __atomic_fetch_sub(&gC2_mem_bytes[header[2] & 0xff], header[1], __ATOMIC_RELAXED);
+            __atomic_fetch_sub(&gC2_mem_blocks[header[2] & 0xff], 1, __ATOMIC_RELAXED);
             if (header[3] < C2_MEM_SITES) {
-                gC2_mem_sites[header[3]].bytes -= header[1];
-                gC2_mem_sites[header[3]].blocks--;
+                __atomic_fetch_sub(&gC2_mem_sites[header[3]].bytes, header[1], __ATOMIC_RELAXED);
+                __atomic_fetch_sub(&gC2_mem_sites[header[3]].blocks, 1, __ATOMIC_RELAXED);
             }
             free(header);
         } else {

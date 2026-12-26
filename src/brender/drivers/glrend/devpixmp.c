@@ -1,3 +1,6 @@
+#if defined(__vita__)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 /*
  * Device pixelmap implementation, offscreen/back edition — OpenGL.
  *
@@ -69,6 +72,9 @@ static struct br_tv_template_entry devicePixelmapTemplateEntries[] = {
  * kept commented out for reference.
  */
 void BREND_FN(DevicePixelmap, DeleteResources)(br_device_pixelmap* self) {
+#if defined(__vita__)
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct DDI/context ownership */
+#endif
     if (self->use_type == BRT_DEPTH) {
 #ifdef __vita__
         glDeleteRenderbuffers(1, &self->asDepth.glDepth);
@@ -128,6 +134,9 @@ static struct br_tv_template_entry pixelmapMatchTemplateEntries[] = {
 #undef F
 
 br_error BREND_CMETHOD_DECL(BREND_CLASS(br_device_pixelmap_), match)(br_device_pixelmap* self, br_device_pixelmap** newpm, br_token_value* tv) {
+#if defined(__vita__)
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct DDI/context ownership */
+#endif
     br_int_32 count;
     br_error err;
     br_device_pixelmap* pm;
@@ -426,6 +435,10 @@ static void DeviceGLTextColour(br_device_pixelmap* self, br_uint_32 colour, floa
 
 br_error BR_CMETHOD(br_device_pixelmap_gl, text)(br_device_pixelmap* self, br_point* point, br_font* font,
     const char* text, br_uint_32 colour) {
+#ifdef __vita__
+    C2VitaMJBarrierSite((C2VitaModelJobsEnabled == 3 || C2VitaModelJobsEnabled == 4) ? C2MJ_TEXT : C2MJ_PIXELMAP); /* atlas upload and synchronous GL queries */
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
     /* The text quad lives for the process lifetime (the GL device holds a
      * single context for its whole life); it is lazily initialised below. */
     static br_device_pixelmap_gl_quad s_textQuad;

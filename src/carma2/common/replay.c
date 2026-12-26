@@ -35,6 +35,9 @@
 
 #include "carpocalypse2_macros.h"
 #include "replay.h"
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../platform/sdl3/vita_modeljobs.h"
+#endif
 // GLOBAL: CARMA2_HW 0x00679278
 int gAction_replay_manual_camera_target_type;
 
@@ -543,6 +546,9 @@ void C2_HOOK_FASTCALL PostProcess(int pFrame_period) {
 // FUNCTION: CARMA2_HW 0x004e72e0
 void C2_HOOK_FASTCALL ToggleReplay(int* pArg1, int* pArg2) {
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_TRANSITION);
+#endif
     if (gAction_replay_mode) {
         RenderAFrame(1);
         RenderAFrame(1);

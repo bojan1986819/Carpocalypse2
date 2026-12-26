@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 #include "matsupt.h"
 
 #include "dbsetup.h"
@@ -28,6 +31,9 @@ br_material* C2_HOOK_CDECL BrMaterialAllocate(const char* name) {
 
 // FUNCTION: CARMA2_HW 0x0051f2a0
 void C2_HOOK_CDECL BrMaterialFree(br_material* m) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_FREE); /* MJ: drain before mutation/destruction */
+#endif
 
     BrResFree(m);
 }

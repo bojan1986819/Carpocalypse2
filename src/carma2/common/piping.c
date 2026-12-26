@@ -2403,7 +2403,7 @@ void C2_HOOK_FASTCALL PipeSingleCar(int pCar_id, br_matrix34* pMatrix, br_vector
 // FUNCTION: CARMA2_HW 0x004c83f0
 void C2_HOOK_FASTCALL PipeSingleGraphicalWheelStuff(tCar_spec* pCar) {
 
-    ARDoSingleVariedSession(ePipe_chunk_single_graphpical_wheel_stuff, (uintptr_t)pCar, 5,
+    ARDoSingleVariedSession(ePipe_chunk_single_graphpical_wheel_stuff, (tU16)pCar->car_ID, 5,
         SIZE_OFFSET_PIPING(tPipe_single_graphical_wheel_stuff, steering_angle), (int)(pCar->steering_angle * (32767.f / 60.f)),
         SIZE_OFFSET_PIPING(tPipe_single_graphical_wheel_stuff, lf_sus_position), (int)(pCar->lf_sus_position * 127.f * (20.f / 3.f)),
         SIZE_OFFSET_PIPING(tPipe_single_graphical_wheel_stuff, rf_sus_position), (int)(pCar->rf_sus_position * 127.f * (20.f / 3.f)),
@@ -2477,12 +2477,12 @@ void C2_HOOK_FASTCALL AddShrapnelToPipingSession(int pShrapnel_index, br_vector3
 
     if (pShrapnel_index & 0x8000) {
         ARAddVariedDataToSession(ePipe_chunk_shrapnel, pShrapnel_index, 3,
-            SIZE_OFFSET_PIPING(tPipe_chunk_shrapnel, pos), &pPos,
+            SIZE_OFFSET_PIPING(tPipe_chunk_shrapnel, pos), pPos,
             SIZE_OFFSET_PIPING(tPipe_chunk_shrapnel, age), pAge,
-            SIZE_OFFSET_PIPING(tPipe_chunk_shrapnel, material), &pMaterial);
+            SIZE_OFFSET_PIPING(tPipe_chunk_shrapnel, material), pMaterial);
     } else {
         ARAddVariedDataToSession(ePipe_chunk_shrapnel, pShrapnel_index, 1,
-            SIZE_OFFSET_PIPING(tPipe_chunk_shrapnel, pos), &pPos);
+            SIZE_OFFSET_PIPING(tPipe_chunk_shrapnel, pos), pPos);
     }
 }
 

@@ -174,6 +174,14 @@ void C2_HOOK_FASTCALL FUN_004a78e0(tNet_message_chunk* pChunk) {
     }
 }
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+/* A growing spill changed its model in every frame, and waited each time until the second core had drawn the last one. */
+extern void C2ModelUpdateLater(br_model* model, br_uint_16 flags);
+#define C2_OIL_MODEL_UPDATE(pModel) C2ModelUpdateLater(pModel, BR_MODU_ALL)
+#else
+#define C2_OIL_MODEL_UPDATE(pModel) BrModelUpdate(pModel, BR_MODU_ALL)
+#endif
+
 // FUNCTION: CARMA2_HW 0x004a7460
 void C2_HOOK_FASTCALL SetInitialOilStuff(tOil_spill_info* pOil, br_model* pModel) {
     /* Resize the spill in the ground plane without changing vertex heights. */
@@ -187,7 +195,7 @@ void C2_HOOK_FASTCALL SetInitialOilStuff(tOil_spill_info* pOil, br_model* pModel
     pModel->vertices[3].p.v[2] = pOil->field_0x20;
     pOil->actor->render_style = BR_RSTYLE_FACES;
     BrMaterialUpdate(pOil->actor->material, BR_MATU_ALL);
-    BrModelUpdate(pModel, BR_MODU_ALL);
+    C2_OIL_MODEL_UPDATE(pModel);
 }
 
 void C2_HOOK_FASTCALL MungeOilsHeightAeGround(tOil_spill_info* pThe_spill) {
@@ -387,10 +395,7 @@ void C2_HOOK_FASTCALL ProcessOilSpills(tU32 pFrame_period) {
                     oil->actor->t.t.mat.m[2][0] = 0.f;
                     oil->actor->t.t.mat.m[2][1] = -normal.v[2];
                     oil->actor->t.t.mat.m[2][2] = normal.v[1];
-                    /* Original uses the last two hit coordinates and ray origin X. */
-                    oil->position.v[0] = pos.v[1];
-                    oil->position.v[1] = pos.v[2];
-                    oil->position.v[2] = ray_pos.v[0];
+                    BrVector3Copy(&oil->position, &pos);
                     BrMatrix34PreRotateY(&oil->actor->t.t.mat, angle_to_rotate_by);
                 }
             }
@@ -476,7 +481,7 @@ grow_spill:
                 the_model->vertices[3].p.v[2] =  oil->full_size;
                 oil->current_size = oil->full_size;
             }
-            BrModelUpdate(the_model, BR_MODU_ALL);
+            C2_OIL_MODEL_UPDATE(the_model);
         } else {
             oil->actor->render_style = BR_RSTYLE_NONE;
         }

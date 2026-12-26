@@ -1034,7 +1034,7 @@ void C2_HOOK_FASTCALL InitDepthEffects(void) {
                 *((tU16*)((tU8*)sky_model->faces + cur + 2)) = (tU16)(u_base + stripe + 1);
                 *((tU16*)((tU8*)sky_model->faces + cur + 4)) = (tU16)(u_base + stripe + 5);
                 *((tU16*)((tU8*)sky_model->faces + cur + 0x28)) = (tU16)(u_base + stripe);
-                *((tU16*)((tU8*)sky_model->faces + cur + 0x2a)) = (tU16)(u_base + stripe + 1);
+                *((tU16*)((tU8*)sky_model->faces + cur + 0x2a)) = (tU16)(u_base + stripe + 5);
                 *((tU16*)((tU8*)sky_model->faces + cur + 0x2c)) = (tU16)(v_base + stripe);
                 *((tU16*)((tU8*)sky_model->faces + cur + 6)) = 1;
                 *((tU16*)((tU8*)sky_model->faces + cur + 0x2e)) = 1;

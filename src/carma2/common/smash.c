@@ -428,6 +428,13 @@ void C2_HOOK_FASTCALL QueueNetSmash(tQueued_net_smash* pSmash) {
     tQueued_net_smash* pQueued_smash;
     tQueued_net_smash* pHost_smash;
 
+#ifndef CARPOCALYPSE2_MATCHING
+    if (gNet_mode && pSmash->vehicle_id != (tU32)-1 &&
+            (pSmash->vehicle_id >= (tU32)gNumber_of_net_players ||
+             gNet_players[pSmash->vehicle_id].car == NULL)) {
+        return;
+    }
+#endif
     if (gPHIL_last_physics_tick == 0 || gPHIL_last_physics_tick >= pSmash->field_0x4) {
         DoNetSmash(pSmash);
         return;

@@ -21,6 +21,13 @@
 #include "sdl3/vita_perf.h"
 #endif
 
+#ifndef CARPOCALYPSE2_MATCHING
+#ifdef __vita__
+#include "sdl3/vita_hud.h"
+#include "sdl3/vita_hudjob.h"
+#endif
+#endif
+
 #include <limits.h>
 
 // GLOBAL: CARMA2_HW 0x00703e24
@@ -391,6 +398,12 @@ void C2_HOOK_FASTCALL StopRenderingHeadups(void) {
     C2VitaPhasePop();
     C2VitaPerfBegin(C2VP_HUD_GEOMETRY);
 #endif
+#ifndef CARPOCALYPSE2_MATCHING
+#ifdef __vita__
+    if (!C2VitaHUDSceneEmpty(gHUD_root)
+            && !C2VitaHUDRecordScene(gHUD_root, gHUD_camera, gRender_screen, gDepth_buffer, gString_root_actor))
+#endif
+#endif
     BrZbSceneRender(gHUD_root, gHUD_camera, gRender_screen, gDepth_buffer);
 #ifdef __vita__
     C2VitaPerfEnd(C2VP_HUD_GEOMETRY);
@@ -463,13 +476,23 @@ void C2_HOOK_FASTCALL DoTestHeadup(void) {
 #ifdef __vita__
         C2VitaPhasePush(C2VP_T_MAP);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        if (!C2VitaHUDRecordDial(gCurrent_rev))
+        C2VitaHUDUpdateMap(gCurrent_rev);
+#else
         BrMapUpdate(gCurrent_rev, BR_MAPU_ALL);
+#endif
 #ifdef __vita__
         C2VitaPhasePop();
         C2VitaPhasePush(C2VP_T_MAT);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        if (!C2VitaHUDRecordBind(gStatbarHUD1_material, gCurrent_rev))
+        C2VitaHUDUpdateMaterial(gStatbarHUD1_material, gCurrent_rev);
+#else
         gStatbarHUD1_material->colour_map = gCurrent_rev;
         BrMaterialUpdate(gStatbarHUD1_material, BR_MATU_COLOURMAP);
+#endif
 #ifdef __vita__
         C2VitaPhasePop();
 #endif
@@ -480,13 +503,23 @@ void C2_HOOK_FASTCALL DoTestHeadup(void) {
 #ifdef __vita__
     C2VitaPhasePush(C2VP_T_MAP);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    /* DoDamageScreen already compares/uploads this image before DoTestHeadup.
+     * The other caller (car selection) also repaints it first. */
+    if (C2VitaHUDOld() || gDamage_hud->stored == NULL)
+#endif
     BrMapUpdate(gDamage_hud, BR_MAPU_ALL);
 #ifdef __vita__
     C2VitaPhasePop();
     C2VitaPhasePush(C2VP_T_MAT);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (!C2VitaHUDRecordBind(gStatbarHUD5_material, gDamage_hud))
+    C2VitaHUDUpdateMaterial(gStatbarHUD5_material, gDamage_hud);
+#else
     gStatbarHUD5_material->colour_map = gDamage_hud;
     BrMaterialUpdate(gStatbarHUD5_material, BR_MATU_COLOURMAP);
+#endif
 #ifdef __vita__
     C2VitaPhasePop();
 #endif

@@ -107,9 +107,9 @@ verified after every series:
 Integration into the Vita snapshot had one three-way conflict at the end of
 InitPolyPedSystem: retain both its existing
 `VITA_PED_CHECKPOINT("InitPolyPedSystem: complete")` and the guarded C2LoadEnd.
-All other changes applied cleanly. Claude can merge the local/loadtime commits
-into local/vita; hardware startup/race measurements remain for the next run.
+All other changes applied cleanly.
+Hardware startup/race measurements remain for the next run.
 
 Detailed logs, backups and PrintWindow captures are local under
-`<local notes>/codex_loadtime/`; see PROGRESS.md there. No private
+`<local notes>/loadtime/`; see PROGRESS.md there. No private
 project data was pushed or uploaded.

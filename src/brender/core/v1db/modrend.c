@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 #include "modrend.h"
 
 #include "dbsetup.h"
@@ -138,6 +141,9 @@ void C2_HOOK_STDCALL nullRender(br_actor* actor, br_model* model, br_material* m
 // FUNCTION: CARMA2_HW 0x00526150
 br_model* C2_HOOK_STDCALL makeMeshFromBounds(br_bounds* b) {
     int i;
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_CB_BOUNDS); /* MJ: shared bounds vertices/faces */
+#endif
 
     // 1. Modify vertex points
     bounds_vertices[0].p.v[0] = b->min.v[0];

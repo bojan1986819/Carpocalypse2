@@ -7,7 +7,7 @@
 A native **PS Vita** port of *Carmageddon II: Carpocalypse Now* (1998), built on
 the Carpocalypse 2 decompilation by
 [Link4Electronics/Carpocalypse2](https://github.com/Link4Electronics/Carpocalypse2).
-This fork's main focus is the Vita build (v1.1). Along the way it also continued
+This fork's main focus is the Vita build (v1.2). Along the way it also continued
 the decompilation, fixed a number of bugs in the game code, and extended the
 PC (Windows) port; see [Changes in this fork](#changes-in-this-fork).
 
@@ -34,7 +34,7 @@ through [SDL3](https://github.com/libsdl-org/SDL).
 
 ### Installation
 
-1. Download `carpocalypse2-vita-v1.1.vpk` from the [Releases](../../releases)
+1. Download `carpocalypse2-vita-v1.2.vpk` from the [Releases](../../releases)
    page and install it with VitaShell.
 2. Copy the game files from your PC install to the memory card so that you get:
 
@@ -75,7 +75,8 @@ buttons are mapped onto them.
 
 Options > Graphics has three extra settings on the Vita:
 
-- **FRAME RATE**: 30 FPS (default, steady pacing), 60 FPS or unlimited.
+- **FRAME RATE**: 60 FPS (default) or 30 FPS with steady pacing. In the 60 FPS
+  mode distant cars and shadows get simpler while a scene is too heavy.
 - **SCENERY CUTOFF**: draw distance 35 (default), 80, 100 or 120. Longer
   distances look better but lower the frame rate on the bigger tracks.
 - **FPS COUNTER**: shows the frame rate under the speedometer while racing.
@@ -86,7 +87,16 @@ it at when a race ends is remembered for that vehicle (`CAMZOOM.CFG`).
 ### Known issues
 
 - Loading a race still takes several seconds.
+- Big crashes and scenes with many transparent objects can dip below 60 fps for
+  a moment.
+- Network play has not been tested between two machines with v1.2.
 - The HUD is drawn in a 4:3 area in the middle of the widescreen display.
+
+### Several CPU cores
+
+Since v1.2 the game spreads its work over three CPU cores. If a problem looks
+related to that, an empty file `MULTICORE.OFF` in `ux0:data/c2port/` switches
+it off at the next start. Please mention in a bug report whether it helps.
 
 ### Reporting bugs
 
@@ -119,7 +129,33 @@ Host-side checks for the Vita code live in `scripts/packaging/test-vita-*.py`
 and `test-vitagl*.py`. Notes on the HUD text batching are in
 [packaging/vita/glyph-batching.md](packaging/vita/glyph-batching.md).
 
-### Changes since v1.0
+### Changes since v1.1
+
+- **60 fps**: the game now spreads its work over three CPU cores. In a
+  scripted 40 second drive on each of the 30 tracks, 28 of them ran at 59.8
+  fps or better, the other two at about 59. Short dips can still happen
+  in big crashes.
+- **Detail follows the load**: when the pictures are not ready in time,
+  distant cars change to their simpler models earlier and distant shadows are
+  left out until there is time again. An empty file
+  `ux0:data/c2port/MULTICORE.OFF` switches this and the work on several cores
+  off.
+- **FRAME RATE**: 60 FPS is the default for new installations. The unlimited
+  setting is gone, because the console could freeze above 60 fps; if you had
+  chosen it, the game now runs at 60 FPS.
+- **FPS counter**: shows the pictures that really reached the screen. The old
+  one could read far above 60.
+- **Closer to the original**: every decompiled function was compared with the
+  original code once more. Corrected among others: opponents' pursuit, car
+  crushing and parts coming off, pedestrian falls, moving platforms, flame
+  sizes, car shadows in replays, and the camera after leaving the cockpit
+  view.
+- **Fixed**: 20 ms stalls when sounds started in a crash, and errors in the
+  graphics library's memory handling.
+- **Safer**: network messages, pictures and model files are checked before
+  they are used.
+
+### Changes since v1.0 (in v1.1)
 
 - **Faster**: startup about 10.5 -> 3 s and race loading about 16.5 -> 6.5 s
   (sound bank and pedestrian animations from cache files, packed archives read
@@ -150,7 +186,7 @@ Progress against the original `CARMA2_HW.EXE`, measured with
 | | Original project (fork point) | This fork |
 |---|---|---|
 | Implemented functions | 3915 / 5162 (75.84%) | 4791 / 5162 (92.81%) |
-| Accuracy | 60.72% | 87.65% |
+| Accuracy | 60.72% | 87.93% |
 
 <img width="50%" src="reccmp-report/progress.svg">
 
@@ -286,14 +322,7 @@ requires uninstalling first.
 - Exact same behavior as the original
 - Matching binary
 
-## AI assistance
-
-The PS Vita port and the other changes in this fork were made with AI
-assistance, using [Claude Code](https://claude.com/claude-code) and
-[Codex](https://openai.com/codex/): decompiling functions and checking them
-against the original executable, finding and fixing bugs from crash dumps and
-logs, and writing the Vita platform layer and the OpenGL renderer integration.
-Everything was playtested on a real PS Vita.
+## Thanks
 
 Thanks to Link4Electronics and the contributors of the original Carpocalypse2
 decompilation, and to the authors of vitaGL, VitaSDK and SDL.

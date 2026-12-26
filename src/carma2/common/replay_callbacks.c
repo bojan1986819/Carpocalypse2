@@ -962,9 +962,6 @@ void C2_HOOK_FASTCALL ResetSmoke(void) {
     gSmoke_flags = 0;
 }
 
-// GLOBAL: CARMA2_HW 0x0075bc3c
-tCar_spec* gCurrent_car;
-
 // C2PORT-NONMATCHING: best 100% | difftest PASS 2000 trials (spec 004c91c0_ApplySmoke.json) | reason verifies smoke fields and position arguments
 // FUNCTION: CARMA2_HW 0x004c91c0
 void C2_HOOK_FASTCALL ApplySmoke(tPipe_chunk** pChunk) {
@@ -974,9 +971,9 @@ void C2_HOOK_FASTCALL ApplySmoke(tPipe_chunk** pChunk) {
     tmp.v[0] = (float)((double)(int)(tS16)*(tU16*)(chunk + 4) * 0.00125);
     tmp.v[1] = (float)((double)(int)(tS16)*(tU16*)(chunk + 6) * 0.00125);
     tmp.v[2] = (float)((double)(int)(tS16)*(tU16*)(chunk + 8) * 0.00125);
-    tmp.v[0] += *(float*)((tU8*)gCurrent_car + 0x50);
-    tmp.v[1] += *(float*)((tU8*)gCurrent_car + 0x54);
-    tmp.v[2] += *(float*)((tU8*)gCurrent_car + 0x58);
+    tmp.v[0] += *(float*)((tU8*)gProgram_state.current_car.car_master_actor + 0x50);
+    tmp.v[1] += *(float*)((tU8*)gProgram_state.current_car.car_master_actor + 0x54);
+    tmp.v[2] += *(float*)((tU8*)gProgram_state.current_car.car_master_actor + 0x58);
 
     return FUN_004fb520(*(int*)(chunk + 0), *(tU8*)(chunk + 0xd), &tmp, (float)*(tU16*)(chunk + 0xa) * 0.0009765625f, (float)*(tU8*)(chunk + 0xc) * 0.00390625f);
 }

@@ -55,12 +55,47 @@ static tS3_cda_state gS3_cda;
  * Vita opens an audio port and a mixer thread each time: tens of ms on the game thread for every
  * skid/crash/ped sound, i.e. the physics-time stutters. */
 static SDL_AudioDeviceID gS3_sample_device;
+/* Binding a stream takes the device's lock, which SDL's mixer thread holds while it waits for the audio hardware:
+ * up to a whole buffer, 21 ms on the Vita, in the middle of the crash that starts the sound. So the voices' streams
+ * are created and bound before the device starts, and a new voice takes one of them. */
+#define STREAM_POOL 48
+static SDL_AudioStream* gS3_stream_pool[STREAM_POOL];
+static int gS3_streams_free;
+static const SDL_AudioSpec gS3_pool_spec = { SDL_AUDIO_U8, 1, 22050 };
+#ifdef __vita__
+/* Called by SDL's mixer thread when it takes data from the first voice. */
+static void SDLCALL PDS3_MixerThread(void* userdata, SDL_AudioStream* stream, int additional_amount, int total_amount) {
+    static int done;
+    (void)userdata; (void)stream; (void)additional_amount; (void)total_amount;
+    if (!done) {
+        extern void C2VitaAudioThread(void);
+        done = 1;
+        C2VitaAudioThread();
+    }
+}
+#endif
+static void PDS3_FillStreamPool(void) {
+    while (gS3_streams_free < STREAM_POOL) {
+        SDL_AudioStream* stream = SDL_CreateAudioStream(&gS3_pool_spec, NULL);
+        if (stream == NULL || !SDL_BindAudioStream(gS3_sample_device, stream)) {
+            SDL_DestroyAudioStream(stream);
+            break;
+        }
+        gS3_stream_pool[gS3_streams_free++] = stream;
+    }
+}
 static int PDS3_EnsureSampleDevice(void) {
     if (gS3_sample_device == 0) {
         gS3_sample_device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
         if (gS3_sample_device == 0) {
             return 0;
         }
+        PDS3_FillStreamPool();
+#ifdef __vita__
+        if (gS3_streams_free > 0) {
+            SDL_SetAudioStreamGetCallback(gS3_stream_pool[0], PDS3_MixerThread, NULL);
+        }
+#endif
         SDL_ResumeAudioDevice(gS3_sample_device);
     }
     return 1;
@@ -301,6 +336,10 @@ int PDS3PlaySample(tS3_channel* pChannel) {
     PDS3_CloseVoice(voice);
     if (!PDS3_EnsureSampleDevice()) {
         return 1;
+    }
+    if (voice->stream == NULL && gS3_streams_free > 0) {
+        voice->stream = gS3_stream_pool[--gS3_streams_free];
+        voice->spec = gS3_pool_spec;
     }
     if (voice->stream == NULL) {
         voice->spec = sample->spec;

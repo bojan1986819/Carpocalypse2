@@ -48,6 +48,9 @@
 #include "c2_string.h"
 
 #include "carpocalypse2_macros.h"
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../platform/sdl3/vita_modeljobs.h"
+#endif
 #include "controls.h"
 
 #include "globvars.h"
@@ -218,7 +221,7 @@ tToggle_element gToggle_array[44] = {
     { 0x3e, -2, 1, 0, 0, ToggleInventory },
     { 0x3f, -2, 1, 0, 0, LeftInventory },
     { 0x40, -2, 1, 0, 0, RightInventory },
-    { 0x48, -2, 1, 0, 0, ChangeCameraTypeInGame },
+    { 0x4b, -2, 1, 0, 0, ChangeCameraTypeInGame },
     { 0x2e, -2, 1, 0, 0, ToggleCockpit },
 };
 
@@ -992,14 +995,14 @@ int C2_HOOK_FASTCALL CheckRecoverCost(void) {
     }
 
     gINT_0067c470 = 0;
-    recovery_cost = (int)(gNet_mode == eNet_mode_none ? gRecovery_cost.initial[gProgram_state.skill_level] : gRecovery_cost.initial[gCurrent_net_game->type]);
+    recovery_cost = (int)(gNet_mode == eNet_mode_none ? gRecovery_cost.initial[gProgram_state.skill_level] : gRecovery_cost.initial_network[gCurrent_net_game->type]);
 
     if (recovery_cost > gProgram_state.credits) {
         int remaining_cost = recovery_cost;
         while (remaining_cost > 0
-                && gProgram_state.current_car.power_up_levels[0] != 0
-                && gProgram_state.current_car.power_up_levels[1] != 0
-                && gProgram_state.current_car.power_up_levels[2] != 0) {
+                && (gProgram_state.current_car.power_up_levels[0] != 0
+                    || gProgram_state.current_car.power_up_levels[1] != 0
+                    || gProgram_state.current_car.power_up_levels[2] != 0)) {
             int which;
 
             which = IRandomBetween(0, 2);
@@ -1007,7 +1010,7 @@ int C2_HOOK_FASTCALL CheckRecoverCost(void) {
                 int part_value;
 
                 gProgram_state.current_car.power_up_levels[which] -= 1;
-                part_value = (gNet_mode == eNet_mode_none ? gTrade_in_value_APO.initial[gProgram_state.skill_level] : gTrade_in_value_APO.initial[gCurrent_net_game->type]);
+                part_value = (gNet_mode == eNet_mode_none ? gTrade_in_value_APO.initial[gProgram_state.skill_level] : gTrade_in_value_APO.initial_network[gCurrent_net_game->type]);
                 remaining_cost -= part_value;
                 gProgram_state.credits += part_value;
             }
@@ -1051,7 +1054,7 @@ int C2_HOOK_FASTCALL CheckRecoverCost(void) {
                 int part_value;
 
                 gProgram_state.current_car.power_up_levels[which] -= 1;
-                part_value = (gNet_mode == eNet_mode_none ? gTrade_in_value_APO.initial[gProgram_state.skill_level] : gTrade_in_value_APO.initial[gCurrent_net_game->type]);
+                part_value = (gNet_mode == eNet_mode_none ? gTrade_in_value_APO.initial[gProgram_state.skill_level] : gTrade_in_value_APO.initial_network[gCurrent_net_game->type]);
                 remaining_cost -= part_value;
                 gProgram_state.credits += part_value;
             }
@@ -1129,7 +1132,7 @@ void C2_HOOK_FASTCALL SetFlag2(int pArg) {
 // FUNCTION: CARMA2_HW 0x004414b0
 void C2_HOOK_FASTCALL F4Key(void) {
 
-    if (gI_am_cheating == 0xa11ee75d || (gI_am_cheating != 0x564e78b9 && gNet_mode != eNet_mode_none)) {
+    if (gI_am_cheating == 0xa11ee75d || (gI_am_cheating == 0x564e78b9 && gNet_mode == eNet_mode_none)) {
         char s[256];
 
         if (gINT_0068b8e4 == 1) {
@@ -1385,6 +1388,8 @@ void C2_HOOK_FASTCALL ViewNetPlayer(void) {
     int i;
     int best_last_score_index;
     tCar_spec* car;
+    tNet_game_player_info* player;
+    tNet_message* message;
 
     if (gOpponent_viewing_mode) {
         gNet_player_to_view_index++;
@@ -1409,12 +1414,23 @@ void C2_HOOK_FASTCALL ViewNetPlayer(void) {
                 }
             }
         }
-        NetPlayerFromCar(car);
+        player = NetPlayerFromCar(car);
         if (gNet_mode == eNet_mode_host) {
             gCar_to_view = car;
             gCamera_yaw = 0;
             InitialiseExternalCamera();
             PositionExternalCamera(gCar_to_view, 200u);
+        } else if (gNet_mode == eNet_mode_client && player->ID != gCar_to_view_id) {
+            gCar_to_view_id = player->ID;
+            message = NetBuildGuaranteedMessage(0x2f, 0);
+#ifndef CARPOCALYPSE2_MATCHING
+            if (message == NULL) { /* port: out of memory; the next key press asks again */
+                gCar_to_view_id = 0;
+                return;
+            }
+#endif
+            *(tU32*)((tU8*)message + 0x1c) = gCar_to_view_id;
+            NetGuaranteedSendMessageToHost(gCurrent_net_game, message, NULL);
         }
     }
 }
@@ -1711,6 +1727,9 @@ tActionReplayCameraMode gCameraTypeBeforeCockpit;
 void C2_HOOK_FASTCALL ToggleCockpit(void) {
     tActionReplayCameraMode mode;
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_TRANSITION);
+#endif
     if (gCar_to_view != &gProgram_state.current_car && gProgram_state.cockpit_on == 0) {
         return;
     }
@@ -1733,7 +1752,6 @@ void C2_HOOK_FASTCALL ToggleCockpit(void) {
             case kActionReplayCameraMode_Standard:
             case kActionReplayCameraMode_Rigid:
             case kActionReplayCameraMode_Reversing:
-                gAction_replay_camera_mode = kActionReplayCameraMode_Standard;
                 InitialiseExternalCamera();
                 break;
             case kActionReplayCameraMode_Manual:
@@ -2400,6 +2418,9 @@ void C2_HOOK_FASTCALL FlipUpCar(tCar_spec* pCar_spec) {
             BrVector3Copy((br_vector3*)pCar_spec->collision_info->transform_matrix.m[3], &pCar_spec->car_master_actor->t.t.translate.t);
             BrVector3Copy((br_vector3*)pCar_spec->old_frame_mat.m[3], &pCar_spec->car_master_actor->t.t.translate.t);
         }
+        if (j != 10) {
+            break;
+        }
     }
     BrVector3Copy((br_vector3*)pCar_spec->collision_info->transform_matrix.m[3],
         &pCar_spec->car_master_actor->t.t.translate.t);
@@ -2621,7 +2642,7 @@ void C2_HOOK_FASTCALL CheckRecoveryOfCars(tU32 pEndFrameTime) {
                 time,
                 GetMiscString(time > 1 ? eMiscString_seconds : eMiscString_second));
             if (!gToo_late && gCancel_recover) {
-                NewTextHeadupSlot2(4, 0, 2000, -1, str, 0);
+                NewTextHeadupSlot2(4, 0, 2000, -4, str, 0);
             }
             if (pEndFrameTime >= gProgram_state.current_car.time_to_recover) {
                 RecoverCar();
@@ -3752,6 +3773,12 @@ void C2_HOOK_FASTCALL ViewOpponent(void) {
         } else if (gCar_to_view_id == 0) {
             gCar_to_view_id = gNet_players[gView_opponent_index].ID;
             message = NetBuildGuaranteedMessage(0x2f, 0);
+#ifndef CARPOCALYPSE2_MATCHING
+            if (message == NULL) { /* port: out of memory; the next key press asks again */
+                gCar_to_view_id = 0;
+                return;
+            }
+#endif
             *(tU32*)((tU8*)message + 0x1c) = gCar_to_view_id;
             NetGuaranteedSendMessageToHost(gCurrent_net_game, message, NULL);
             return;
@@ -3969,6 +3996,9 @@ void C2_HOOK_FASTCALL GotPowerup9(void) {
 // FUNCTION: CARMA2_HW 0x00441e10
 void C2_HOOK_FASTCALL LookLeft(void) {
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_TRANSITION);
+#endif
     PratcamEvent(27);
     gProgram_state.old_view = gProgram_state.which_view;
     if (gProgram_state.which_view == eView_left) {
@@ -3987,6 +4017,9 @@ void C2_HOOK_FASTCALL LookLeft(void) {
 // FUNCTION: CARMA2_HW 0x00441ec0
 void C2_HOOK_FASTCALL LookForward(void) {
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_TRANSITION);
+#endif
     if (gProgram_state.which_view == eView_right) {
         PratcamEvent(27);
     } else if (gProgram_state.which_view == eView_left) {
@@ -4004,6 +4037,9 @@ void C2_HOOK_FASTCALL LookForward(void) {
 // FUNCTION: CARMA2_HW 0x00441f20
 void C2_HOOK_FASTCALL LookRight(void) {
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_TRANSITION);
+#endif
     PratcamEvent(28);
     gProgram_state.old_view = gProgram_state.which_view;
     if (gProgram_state.which_view == eView_right) {

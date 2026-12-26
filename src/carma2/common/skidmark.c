@@ -176,7 +176,14 @@ void C2_HOOK_FASTCALL StretchMark(tSkid* pMark, br_vector3* pFrom, br_vector3* p
     model = pMark->actor->model;
     model->vertices[0].map.v[0] = model->vertices[1].map.v[0] = pTexture_start / pTexture_step;
     model->vertices[2].map.v[0] = model->vertices[3].map.v[0] = (pTexture_start + len) / pTexture_step;
+#ifdef __vita__
+    {
+        extern void C2ModelUpdateLater(br_model* model, br_uint_16 flags);
+        C2ModelUpdateLater(model, BR_MODU_VERTEX_MAPPING);
+    }
+#else
     BrModelUpdate(model, BR_MODU_VERTEX_MAPPING);
+#endif
 #endif
 }
 

@@ -232,7 +232,9 @@ static void ReadFilesAndWriteCache(void) {
 }
 
 static int SDLCALL PrefetchMain(void* unused) {
+    extern void C2VitaBackgroundThread(void);
     (void)unused;
+    C2VitaBackgroundThread();
     if (gUse_cache) {
         ReadFromCache();
     } else {

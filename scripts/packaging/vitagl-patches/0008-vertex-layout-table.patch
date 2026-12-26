@@ -1,0 +1,76 @@
+diff --git a/source/custom_shaders.c b/source/custom_shaders.c
+index 662da38..bbd83a3 100644
+--- a/source/custom_shaders.c
++++ b/source/custom_shaders.c
+@@ -390,40 +390,40 @@ typedef struct {
+ 	uint8_t variant;
+ 	GLboolean is_packed;
+ 	GLboolean is_full_vbo;
+-	SceGxmVertexAttribute attr[VERTEX_ATTRIBS_NUM];
+ 	SceGxmVertexStream stream[VERTEX_ATTRIBS_NUM];
+ 	SceGxmVertexProgram *vprog;
+ } vertex_layout_cache_entry;
+ 
+-#define VERTEX_LAYOUT_CACHE_ENTRIES 4
++// C2 port: direct mapped by VAO, program and draw type. The game has a VAO per model and draws hundreds of
++// them in a frame, so the original four entries never held the one needed.
++#define VERTEX_LAYOUT_CACHE_ENTRIES 2048
+ static uint32_t vertex_program_layout_current_ver = 0;
+ static vertex_layout_cache_entry vertex_layout_cache[VERTEX_LAYOUT_CACHE_ENTRIES] = {};
+-static uint8_t vertex_layout_cache_id = 0;
++
++static inline __attribute__((always_inline)) vertex_layout_cache_entry *vertex_layout_slot(program *p, uint8_t type) {
++	uint32_t key = ((uint32_t)cur_vao >> 3) * 2654435761u ^ ((uint32_t)p >> 3) * 2246822519u ^ type * 3266489917u;
++	return &vertex_layout_cache[key >> 21];
++}
+ 
+ static inline __attribute__((always_inline)) vertex_layout_cache_entry *vertex_layout_lookup(program *p, uint8_t type, uint8_t variant) {
+-	for (uint32_t i = 0; i < VERTEX_LAYOUT_CACHE_ENTRIES; i++) {
+-		vertex_layout_cache_entry *entry = &vertex_layout_cache[i];
+-		if (entry->prog == p && entry->vao == cur_vao && entry->type == type && entry->prog_version == p->vertex_layout_version && entry->vao_version == cur_vao->vertex_layout_version && entry->variant == variant) {
+-			return entry;
+-		}
++	vertex_layout_cache_entry *entry = vertex_layout_slot(p, type);
++	if (entry->prog == p && entry->vao == cur_vao && entry->type == type && entry->prog_version == p->vertex_layout_version && entry->vao_version == cur_vao->vertex_layout_version && entry->variant == variant) {
++		return entry;
+ 	}
+ 	return NULL;
+ }
+ 
+ static inline __attribute__((always_inline)) vertex_layout_cache_entry *vertex_layout_lookup_simple(program *p, uint8_t type) {
+-	for (uint32_t i = 0; i < VERTEX_LAYOUT_CACHE_ENTRIES; i++) {
+-		vertex_layout_cache_entry *entry = &vertex_layout_cache[i];
+-		if (entry->prog == p && entry->vao == cur_vao && entry->type == type && entry->prog_version == p->vertex_layout_version && entry->vao_version == cur_vao->vertex_layout_version) {
+-			return entry;
+-		}
++	vertex_layout_cache_entry *entry = vertex_layout_slot(p, type);
++	if (entry->prog == p && entry->vao == cur_vao && entry->type == type && entry->prog_version == p->vertex_layout_version && entry->vao_version == cur_vao->vertex_layout_version) {
++		return entry;
+ 	}
+ 	return NULL;
+ }
+ 
+ static inline __attribute__((always_inline)) void vertex_layout_cache_insert(program *p, uint8_t type, uint8_t variant,
+ 	GLboolean is_packed, GLboolean is_full_vbo, const SceGxmVertexAttribute *attributes, const SceGxmVertexStream *streams) {
+-	vertex_layout_cache_entry *entry = &vertex_layout_cache[vertex_layout_cache_id];
+-	vertex_layout_cache_id = (vertex_layout_cache_id + 1) & (VERTEX_LAYOUT_CACHE_ENTRIES - 1);
++	vertex_layout_cache_entry *entry = vertex_layout_slot(p, type);
+ 	entry->prog = p;
+ 	entry->vao = cur_vao;
+ 	entry->prog_version = p->vertex_layout_version;
+@@ -432,7 +432,6 @@ static inline __attribute__((always_inline)) void vertex_layout_cache_insert(pro
+ 	entry->variant = variant;
+ 	entry->is_packed = is_packed;
+ 	entry->is_full_vbo = is_full_vbo;
+-	vgl_fast_memcpy(entry->attr, attributes, p->attr_num * sizeof(SceGxmVertexAttribute));
+ 	vgl_fast_memcpy(entry->stream, streams, p->attr_num * sizeof(SceGxmVertexStream));
+ 	entry->vprog = p->vprog;
+ }
+@@ -823,7 +822,6 @@ static inline __attribute__((always_inline)) void compile_shader(shader *s, GLbo
+ void reset_custom_shaders(void) {
+ #if defined(HAVE_VERTEX_LAYOUT_CACHE) && !defined(STRICT_DRAW_COMPLIANCE) && !defined(DRAW_SPEEDHACK)
+ 	sceClibMemset(&vertex_layout_cache, 0, sizeof(vertex_layout_cache));
+-	vertex_layout_cache_id = 0;
+ #endif
+ 
+ 	// Init custom shaders

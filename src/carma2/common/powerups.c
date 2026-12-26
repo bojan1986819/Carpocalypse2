@@ -19,6 +19,7 @@
 #include "oil.h"
 #include "opponent.h"
 #include "pedestrn.h"
+#include "phil.h"
 #include "physics.h"
 #include "piping.h"
 #include "platform.h"
@@ -2593,10 +2594,28 @@ void C2_HOOK_FASTCALL ReceiveMineUpdate(tNet_message_chunk_mine_explode* pChunk)
     tCar_spec* car;
     tPowerup* powerup;
 
+#ifndef CARPOCALYPSE2_MATCHING
+    if (pChunk->mine_index >= CARPOCALYPSE2_ASIZE(gShit_mines) ||
+            pChunk->powerup_index >= gNumber_of_powerups ||
+            gNumber_of_net_players <= 0 ||
+            (pChunk->player_index < gNumber_of_net_players &&
+             gNet_players[pChunk->player_index].car == NULL) ||
+            (pChunk->player_index >= gNumber_of_net_players && gNet_players[0].car == NULL)) {
+        return;
+    }
+#endif
     mine_index = pChunk->mine_index;
     player_index = pChunk->player_index;
     mine_offset = mine_index * sizeof(tShit_mine);
     mine = (tShit_mine*)((tU8*)gShit_mines + mine_offset);
+    if (C2_BAD_NETWORK_DATA(pChunk->object_hierarchy)) {
+        return;
+    }
+#ifndef CARPOCALYPSE2_MATCHING
+    if (C2NetworkDataLength(pChunk->object_hierarchy, 0x48) < 0) {
+        return;
+    }
+#endif
     powerup = &gPowerup_array[pChunk->powerup_index];
     car = gNet_players[0].car;
     if (player_index >= 0 && player_index < gNumber_of_net_players) {
@@ -2708,10 +2727,10 @@ int C2_HOOK_FASTCALL ShitMine(tPowerup* powerup, tCar_spec* car) {
         PipeSingleMatrix34Type66(mine->collision_info->actor);
     }
     if (mine->flags & 0x40) {
-        DRS3StartSound3D(gXXX_outlet, 0x151d, &mine->collision_info->actor->t.t.translate.t,
+        DRS3StartSound3D(gCar_outlet, 0x151d, &mine->collision_info->actor->t.t.translate.t,
             &gZero_v__car, 1, 0xff, 0x10000, 0x10000);
     } else {
-        DRS3StartSound3D(gXXX_outlet, 0x151c, &mine->collision_info->actor->t.t.translate.t,
+        DRS3StartSound3D(gCar_outlet, 0x151c, &mine->collision_info->actor->t.t.translate.t,
             &gZero_v__car, 1, 0xff, 0x10000, 0x10000);
     }
     if (mine->field_0x30 != NULL && mine->field_0x30->driver == eDriver_local_human) {
@@ -3090,7 +3109,12 @@ int C2_HOOK_FASTCALL RepulsePedestrians(tPowerup* powerup, tCar_spec* car) {
 
 // FUNCTION: CARMA2_HW 0x004de5a0
 int C2_HOOK_FASTCALL ReceivedRepulseOpponents(tNet_message_chunk_powerup* pMessage) {
-
+#ifndef CARPOCALYPSE2_MATCHING
+    if (pMessage->powerup_index < 0 || pMessage->powerup_index >= gNumber_of_powerups ||
+            NetCarFromPlayerID(pMessage->player_id) == NULL) {
+        return 0;
+    }
+#endif
     return RepulseOpponents2(&gPowerup_array[pMessage->powerup_index], NetCarFromPlayerID(pMessage->player_id), 0);
 }
 
@@ -3443,6 +3467,7 @@ int C2_HOOK_FASTCALL PowerupCancel(tPowerup* powerup, tCar_spec* car) {
             tailp->got_time = 0;
         }
         gMutant_tail_state = 1;
+        DRS3StartSound2(gCar_outlet, 0xf3e, 1, 0xff, 0xff, -1, -1);
         gINT_00705b70 = GetTotalTime();
         any = 1;
     }
@@ -3450,7 +3475,7 @@ int C2_HOOK_FASTCALL PowerupCancel(tPowerup* powerup, tCar_spec* car) {
         goto fail;
     }
     NewTextHeadupSlot(4, 0, 0xbb8, -4, GetMiscString(0x113));
-    DRS3StartSound2(gXXX_outlet, 0xeda, 1, 0xff, 0xff, -1, -1);
+    DRS3StartSound2(gCar_outlet, 0xeda, 1, 0xff, 0xff, -1, -1);
     return saved - gPowerup_array;
 fail:
     return -1;
@@ -3767,6 +3792,11 @@ void C2_HOOK_FASTCALL ReceivedPowerup(tNet_message_chunk_powerup* pMessage) {
     if (!gProgram_state.racing || pMessage->powerup_index >= gNumber_of_powerups || pMessage->powerup_index < 0) {
         return;
     }
+#ifndef CARPOCALYPSE2_MATCHING
+    if (pMessage->powerup_index >= CARPOCALYPSE2_ASIZE(gProgram_state.current_car.powerups)) {
+        return;
+    }
+#endif
     powerup = &gPowerup_array[pMessage->powerup_index];
     if (pMessage->field_0x10 != 0 && pMessage->field_0x10 != 1) {
         if ((powerup->net_type & 1) == 0 && powerup->lose_proc != NULL) {
@@ -3951,10 +3981,10 @@ void C2_HOOK_FASTCALL PissedEffect(tPowerup* powerup, tU32 time) {
         int r;
         int sound;
 
-        pitch = IRandomBetween(0x5dc, 0xbb8);
+        pitch = IRandomBetween(0xc000, 0x14000);
         r = PercentageChance(50);
         sound = r ? 0xe12 : 0xe13;
-        DRS3StartSound2(gXXX_outlet, sound, 1, 0xff, 0xff, pitch, -1);
+        DRS3StartSound2(gCar_outlet, sound, 1, 0xff, 0xff, pitch, -1);
         gPissed_next_time = GetTotalTime() + IRandomBetween(0x5dc, 0xbb8);
     }
 }

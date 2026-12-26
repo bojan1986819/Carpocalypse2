@@ -10,6 +10,7 @@
 #include "grafdata.h"
 #include "displays.h"
 #include "graphics2.h"
+#include "font.h"
 #include "globvars.h"
 #include "utility.h"
 
@@ -167,7 +168,7 @@ tFollow_path_result FollowCheatyPath(tOpponent_spec* pOpponent_spec) {
             pOpponent_spec->car_spec->acc_force = 0.f;
             return eFPR_OK;
         }
-        data->made_it = 1;
+        data->cheating = 1;
     }
     frame_period_in_secs = gFrame_period_for_this_munging / 1000.0f * 6.0f;
     BrVector3Set(&pOpponent_spec->car_spec->collision_info->v, 0.f, 41.4f, 0.f);
@@ -183,6 +184,7 @@ tFollow_path_result FollowCheatyPath(tOpponent_spec* pOpponent_spec) {
             BrVector3Normalise(&car_to_intersect, &car_to_intersect);
             BrVector3Scale(&car_to_intersect, &car_to_intersect, frame_period_in_secs);
             BrVector3Accumulate(&pOpponent_spec->car_spec->car_master_actor->t.t.translate.t, &car_to_intersect);
+            BrVector3Copy(&car_to_end, &car_to_intersect);
         }
         PointActorAlongThisBloodyVector(pOpponent_spec->car_spec->car_master_actor, &car_to_end);
     } else {
@@ -531,12 +533,6 @@ void C2_HOOK_FASTCALL DrawDial(int pDial_index, volatile int pFrom_value, int pT
 
 #undef DRAW_DIAL_FRAME
 
-// GLOBAL: CARMA2_HW 0x0075bbf0
-int gUNK_0075bbf0;
-
-// GLOBAL: CARMA2_HW 0x0075bbf4
-int gUNK_0075bbf4;
-
 // FUNCTION: CARMA2_HW 0x004b1ca0
 void C2_HOOK_FASTCALL FUN_004b1ca0(void) {
 
@@ -552,8 +548,8 @@ void C2_HOOK_FASTCALL FUN_004b1ca0(void) {
     ProcessFlicQueue(gFrame_period);
     DoMouseCursor();
     PDScreenBufferSwap(0);
-    DrawDial(0, 0, gUNK_0075bbf0 * 4);
-    DrawDial(1, 0, gUNK_0075bbf4 * 4);
+    DrawDial(0, 0, gProgram_state.music_volume * 4);
+    DrawDial(1, 0, gProgram_state.effects_volume * 4);
 }
 
 // FUNCTION: CARMA2_HW 0x004b25c0
@@ -596,9 +592,6 @@ tDial_flic_option gDial_flic_options[13] = {
     { 3, 150, 0, { 132, 164, 207, 0, 0 } },
     { 4, 153, 0, { 177, 199, 220, 242, 0 } },
 };
-
-// GLOBAL: CARMA2_HW 0x00768f68
-int gUNK_00768f68;
 
 // C2PORT-NONMATCHING: best 72.16% | difftest PASS 2000 trials (spec difftest/specs/004b24f0_FUN_004b24f0.json) | reason register-allocation/struct-interior-operands
 // FUNCTION: CARMA2_HW 0x004b24f0
@@ -748,7 +741,7 @@ void C2_HOOK_FASTCALL FUN_004b2800(int pIndex) {
                 *(int*)(pGraf_data + gReal_graf_data_index * 4 + 0x60) - 6,
                 gDial_flic_options[gUNK_00691788 - 2].y - 3,
                 *(int*)(pGraf_data + gReal_graf_data_index * 4 + 0x70) + 3,
-                gUNK_00768f68 + 2 + gDial_flic_options[gUNK_00691788 - 2].y, 0);
+                gFonts[12].height + 2 + gDial_flic_options[gUNK_00691788 - 2].y, 0);
         }
         if (pIndex - 2 >= 0) {
             pGraf_data = *(tU8**)((tU8*)gUNK_006918cc + 0x120);
@@ -756,7 +749,7 @@ void C2_HOOK_FASTCALL FUN_004b2800(int pIndex) {
                 *(int*)(pGraf_data + gReal_graf_data_index * 4 + 0x60) - 6,
                 gDial_flic_options[pIndex - 2].y - 3,
                 *(int*)(pGraf_data + gReal_graf_data_index * 4 + 0x70) + 3,
-                gUNK_00768f68 + 2 + gDial_flic_options[pIndex - 2].y, 0x2d);
+                gFonts[12].height + 2 + gDial_flic_options[pIndex - 2].y, 0x2d);
         }
         gUNK_00691788 = pIndex;
     }

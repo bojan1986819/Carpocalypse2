@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 #include "prepmesh.h"
 
 #include "dbsetup.h"
@@ -795,10 +798,27 @@ extern unsigned long long C2VitaGLTicksNS(void);
 static void C2_HOOK_CDECL BrModelUpdate_inner(br_model* model, br_uint_16 flags);
 /* timing wrapper (physics spike log); the body below is unchanged */
 void C2_HOOK_CDECL BrModelUpdate(br_model* model, br_uint_16 flags) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (!(model->flags & BR_MODF_PREPREPARED)) {
+        extern void* C2VitaMJFor; /* test log: who asked */
+        C2VitaMJFor = __builtin_return_address(0);
+        C2VitaMJBarrierSite(C2MJ_MODEL_UPDATE);
+    }
+#endif
     unsigned long long c2_t0 = C2VitaGLTicksNS();
     BrModelUpdate_inner(model, flags);
     C2VitaModelUpdateNS += C2VitaGLTicksNS() - c2_t0;
     ++C2VitaModelUpdateCount;
+}
+static void ModelUpdateApply(void* model, unsigned short flags) { BrModelUpdate((br_model*)model, flags); }
+/* An update that only changes how an existing model looks (skid marks, oil). While the second core still
+ * draws the last picture, it is put off until that is done instead of waiting for it. Only for models
+ * whose prepared data and bounds no game code reads back before the next picture; freeing a model waits,
+ * and so applies the update first. */
+void C2ModelUpdateLater(br_model* model, br_uint_16 flags) {
+    extern int C2VitaMJDeferMaterial(void*, unsigned short, int, void (*)(void*, unsigned short));
+    if (model->prepared != NULL && C2VitaMJDeferMaterial(model, flags, 1, ModelUpdateApply)) return;
+    BrModelUpdate(model, flags);
 }
 static void C2_HOOK_CDECL BrModelUpdate_inner(br_model* model, br_uint_16 flags) {
 #else

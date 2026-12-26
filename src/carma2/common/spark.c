@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "sdl3/vita_modeljobs.h"
+#endif
 #include "spark.h"
 
 #include "car.h"
@@ -25,6 +28,203 @@
 #include <stdlib.h>
 #endif
 #include "spark.h"
+
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+/* Traversal consumes these stack objects synchronously. The driver recognizes
+ * size == 0 on this two-vertex line and copies the prepared arrays into its job.
+ * No pending job refers to gLine_model or the temporary model. */
+static int MJDrawLine(const br_vector3* start, const br_vector3* end) {
+    v11model* source;
+    v11model prepared;
+    v11group group;
+    fmt_vertex vertices[2];
+    br_colour colours[2];
+    br_model model;
+    br_model* actor_model;
+    br_scalar a, b;
+    unsigned v, c;
+    if (!C2VitaMJCanSubmit() || (C2VitaModelJobsEnabled != 1 && C2VitaModelJobsEnabled != 3 && C2VitaModelJobsEnabled != 4)) return 0;
+    source = gLine_model->prepared;
+    if (!source || source->ngroups != 1 || source->groups[0].nvertices != 2
+        || source->groups[0].nfaces != 1 || !source->groups[0].vertex_user
+        || !source->groups[0].face_user || !source->groups[0].face_colours.colours) return 0;
+    group = source->groups[0]; prepared = *source; model = *gLine_model;
+    for (v = 0; v < 2; ++v) {
+        unsigned input = group.vertex_user[v];
+        const br_vertex* original;
+        const br_vector3* point;
+        if (input > 1) return 0;
+        original = &gLine_model->vertices[input];
+        point = input ? end : start;
+        vertices[v] = group.vertices[v];
+        for (c = 0; c < 3; ++c) vertices[v].p.v[c] = point->v[c] - model.pivot.v[c];
+        colours[v] = BR_COLOUR_RGBA(original->red, original->grn, original->blu, original->index);
+    }
+    prepared.size = 0; prepared.groups = &group;
+    group.vertices = vertices; group.vertex_colours = colours;
+    model.prepared = &prepared; model.stored = NULL;
+    for (c = 0; c < 3; ++c) {
+        model.bounds.min.v[c] = start->v[c] < end->v[c] ? start->v[c] : end->v[c];
+        model.bounds.max.v[c] = start->v[c] > end->v[c] ? start->v[c] : end->v[c];
+    }
+    a = BrVector3Length(start); b = BrVector3Length(end);
+    model.radius = a > b ? a : b;
+    /* Preserve producer-visible source positions/bounds too. Jobs only borrow
+     * immutable material state; none reads these raw vertices or model fields. */
+    gLine_model->vertices[0].p = *start; gLine_model->vertices[1].p = *end;
+    gLine_model->bounds = model.bounds; gLine_model->radius = model.radius;
+    actor_model = gLine_actor->model;
+    gLine_actor->model = &model;
+    BrZbsSceneRenderAdd(gLine_actor);
+    gLine_actor->model = actor_model;
+    return 1;
+}
+/* All the sparks' lines of a frame in one model: each line drawn by itself costs a whole model draw, for up to 32
+ * sparks. RenderSparks opens the batch, DrawLine3D adds to it. C2_TEST_OFF bit 16384 switches it off. */
+#define LINE_BATCH 40
+static struct {
+    v11model model; /* first, and all that belongs to it behind it: the geometry cache copies it as one block */
+    v11group group;
+    fmt_vertex vertices[2 * LINE_BATCH];
+    br_colour colours[2 * LINE_BATCH];
+    v11face faces[LINE_BATCH];
+    br_colour face_colours[LINE_BATCH];
+} gLine_batch;
+static br_bounds3 gLine_batch_bounds;
+static int gLine_batch_open;
+
+static void LineBatchBegin(void) {
+    static int on = -1;
+    const v11model* source = gLine_model->prepared;
+    if (on < 0) {
+        const char* off = getenv("C2_TEST_OFF");
+        on = off == NULL || !(atoi(off) & 16384);
+    }
+    if (!on || source == NULL || source->ngroups != 1 || source->groups[0].nvertices != 2 || source->groups[0].nfaces != 1
+            || source->groups[0].vertex_user == NULL || source->groups[0].face_colours.colours == NULL
+            || source->groups[0].vertex_user[0] > 1 || source->groups[0].vertex_user[1] > 1) {
+        return;
+    }
+    gLine_batch.model = *source;
+    gLine_batch.model.size = sizeof(gLine_batch);
+    gLine_batch.model.groups = &gLine_batch.group;
+    gLine_batch.group = source->groups[0];
+    gLine_batch.group.vertices = gLine_batch.vertices;
+    gLine_batch.group.vertex_colours = gLine_batch.colours;
+    gLine_batch.group.faces = gLine_batch.faces;
+    gLine_batch.group.face_colours.colours = gLine_batch.face_colours;
+    gLine_batch.group.vertex_user = gLine_batch.group.face_user = NULL;
+    gLine_batch.group.nvertices = gLine_batch.group.nfaces = 0;
+    gLine_batch.group.nedges = 1;
+    BrVector3Set(&gLine_batch_bounds.min, 1e30f, 1e30f, 1e30f);
+    BrVector3Set(&gLine_batch_bounds.max, -1e30f, -1e30f, -1e30f);
+    gLine_batch_open = 1;
+}
+
+static int LineBatchAdd(const br_vector3* start, const br_vector3* end) {
+    const v11group* source = &((const v11model*)gLine_model->prepared)->groups[0];
+    v11group* out = &gLine_batch.group;
+    v11face* face;
+    int v, c;
+    if (!gLine_batch_open || out->nfaces == LINE_BATCH) {
+        return 0;
+    }
+    for (v = 0; v < 2; v++) {
+        const br_vertex* original = &gLine_model->vertices[source->vertex_user[v]];
+        const br_vector3* point = source->vertex_user[v] ? end : start;
+        fmt_vertex* vertex = &gLine_batch.vertices[out->nvertices + v];
+        *vertex = source->vertices[v];
+        for (c = 0; c < 3; c++) {
+            vertex->p.v[c] = point->v[c] - gLine_model->pivot.v[c];
+            if (point->v[c] < gLine_batch_bounds.min.v[c]) gLine_batch_bounds.min.v[c] = point->v[c];
+            if (point->v[c] > gLine_batch_bounds.max.v[c]) gLine_batch_bounds.max.v[c] = point->v[c];
+        }
+        gLine_batch.colours[out->nvertices + v] = BR_COLOUR_RGBA(original->red, original->grn, original->blu, original->index);
+    }
+    face = &gLine_batch.faces[out->nfaces];
+    *face = source->faces[0];
+    for (c = 0; c < 3; c++) {
+        face->vertices[c] = (br_uint_16)(face->vertices[c] + out->nvertices);
+        if (face->edges[c] != 0) { /* 0: not drawn */
+            face->edges[c] = (br_uint_16)(face->edges[c] + out->nedges - 1);
+        }
+    }
+    gLine_batch.face_colours[out->nfaces] = source->face_colours.colours[0];
+    out->nvertices += 2;
+    out->nfaces++;
+    out->nedges = (br_uint_16)(out->nedges + source->nedges - 1);
+    return 1;
+}
+
+static void LineBatchEnd(void) {
+    extern void C2VitaStampPrepared(struct v11model* m);
+    br_model model, *own;
+    br_vector3 far_corner;
+    int c;
+    if (!gLine_batch_open) {
+        return;
+    }
+    gLine_batch_open = 0;
+    if (gLine_batch.group.nfaces == 0 || !(gLine_batch_bounds.max.v[0] - gLine_batch_bounds.min.v[0] < 1e6f)
+            || !(gLine_batch_bounds.max.v[1] - gLine_batch_bounds.min.v[1] < 1e6f)
+            || !(gLine_batch_bounds.max.v[2] - gLine_batch_bounds.min.v[2] < 1e6f)) {
+        return;
+    }
+    C2VitaStampPrepared(&gLine_batch.model);
+    model = *gLine_model;
+    model.prepared = &gLine_batch.model;
+    model.stored = NULL;
+    model.bounds = gLine_batch_bounds;
+    for (c = 0; c < 3; c++) {
+        far_corner.v[c] = (float)fabs(model.bounds.min.v[c]) > (float)fabs(model.bounds.max.v[c]) ? model.bounds.min.v[c] : model.bounds.max.v[c];
+    }
+    model.radius = BrVector3Length(&far_corner);
+    own = gLine_actor->model;
+    gLine_actor->model = &model;
+    BrZbsSceneRenderAdd(gLine_actor);
+    gLine_actor->model = own;
+}
+/* Only the known single-group quad/glow models enter this path. Traversal sees
+ * a temporary model; the driver copies every prepared array before it returns.
+ * Raw model colours and the shared extra_prim/stored state remain untouched. */
+static int MJDrawSmoke(tBRender_smoke* smoke) {
+    v11model* source = smoke->model->prepared;
+    v11model prepared;
+    v11group group;
+    fmt_vertex vertices[12];
+    br_colour colours[12];
+    br_model model;
+    br_model* actor_model;
+    unsigned v;
+    if (C2VitaModelJobsEnabled != 4 || !source || source->ngroups != 1) return 0;
+    group = source->groups[0];
+    if (group.stored || !group.nvertices || group.nvertices > 12
+        || !group.nfaces || group.nfaces > 4 || !group.vertices || !group.faces
+        || !group.vertex_colours || !group.vertex_user || !group.face_user
+        || !group.face_colours.colours || !smoke->material->stored) return 0;
+    for (v = 0; v < group.nvertices; ++v) {
+        unsigned input = group.vertex_user[v];
+        if (input >= smoke->model->nvertices) return 0;
+        vertices[v] = group.vertices[v];
+        colours[v] = BR_COLOUR_RGBA(BR_RED(smoke->col), BR_GRN(smoke->col),
+            BR_BLU(smoke->col), smoke->model->vertices[input].index);
+    }
+    prepared = *source; prepared.size = 0; prepared.groups = &group;
+    group.vertices = vertices; group.vertex_colours = colours;
+    model = *smoke->model; model.prepared = &prepared; model.stored = NULL;
+    BrVector3Copy(&gBlend_actor->t.t.translate.t, &smoke->pos);
+    gBlend_actor->t.t.mat.m[0][0] = smoke->r;
+    gBlend_actor->t.t.mat.m[1][1] = smoke->r / smoke->aspect;
+    gBlend_actor->material = smoke->material;
+    actor_model = gBlend_actor->model; gBlend_actor->model = &model;
+    C2VitaMJSmokeBegin(BrFloatToFixed(smoke->strength * 150.f));
+    BrZbsSceneRenderAdd(gBlend_actor);
+    C2VitaMJSmokeEnd();
+    gBlend_actor->model = actor_model;
+    return 1;
+}
+
+#endif
 
 #define CHARS1_TO_INT(A)            ((A) - '0')
 #define CHARS2_TO_INT(A, B)         (10 * CHARS1_TO_INT(A) + CHARS1_TO_INT(B))
@@ -81,6 +281,13 @@ br_model* gLollipop_model;
 
 // GLOBAL: CARMA2_HW 0x006a8638
 br_pixelmap* gFlame_map[20];
+
+/* width and height a flame picture is shown with; the pictures themselves are padded to 32x32 and 32x64 */
+// GLOBAL: CARMA2_HW 0x00660118
+tU8 gFlame_sizes[20][2] = {
+    { 20, 25 }, { 24, 32 }, { 24, 34 }, { 28, 44 }, { 28, 49 }, { 32, 53 }, { 28, 61 }, { 28, 69 }, { 24, 61 }, { 28, 64 },
+    { 24, 70 }, { 20, 65 }, { 20, 64 }, { 20, 74 }, { 28, 55 }, { 24, 62 }, { 28, 47 }, { 20, 51 }, { 20, 45 }, { 20, 45 },
+};
 
 // GLOBAL: CARMA2_HW 0x006a96a8
 tSmoke_column gSmoke_column[10];
@@ -1401,7 +1608,7 @@ void C2_HOOK_FASTCALL GenerateContinuousSmoke(tCar_spec* pCar, int pWheel, tU32 
     beta = -1000.0f;
     if (vcs.v[0] < 0.0f) {
         beta = (pCar->collision_info->bb2.max.v[0] - tv.v[0]) / vcs.v[0];
-    } else if (vcs.v[0] < 0.0f) {
+    } else if (vcs.v[0] > 0.0f) {
         beta = (pCar->collision_info->bb2.min.v[0] - tv.v[0]) / vcs.v[0];
     }
 
@@ -1696,7 +1903,7 @@ void C2_HOOK_FASTCALL MungeSmokeColumn(tU32 pTime) {
                             BrVector3Cross(&v, &object->omega, &car_pos);
                             BrMatrix34ApplyV(&car_pos, &v, &object->actor->t.t.mat);
                             v.v[0] = object->v.v[0] * gDOUBLE_0058b0c8 + car_pos.v[0];
-                            v.v[1] = object->v.v[1] * gDOUBLE_0058b0c8 + car_pos.v[1];
+                            v.v[1] = object->v.v[1] * gDOUBLE_0058b0c8 + car_pos.v[1] + 2.8985507f;
                             v.v[2] = object->v.v[2] * gDOUBLE_0058b0c8 + car_pos.v[2];
                         }
                         CreatePuffOfSmoke(&pos, &v, decay_factor, decay_factor, (*column).colour + 16);
@@ -2137,7 +2344,7 @@ void C2_HOOK_FASTCALL FlameAnimate(int c, br_vector3* pPos, tU32 pTime) {
             map = gFlame_map[column->frame_count[i]];
             actor->material->colour_map = map;
             BrMaterialUpdate(actor->material, BR_MATU_ALL);
-            BrMatrix34Scale(&actor->t.t.mat, map->width * column->scale_x[i], map->height * column->scale_y[i], 1.0f);
+            BrMatrix34Scale(&actor->t.t.mat, gFlame_sizes[column->frame_count[i]][0] * column->scale_x[i], gFlame_sizes[column->frame_count[i]][1] * column->scale_y[i], 1.0f);
             actor->t.t.mat.m[3][0] = column->offset_x[i];
             actor->t.t.mat.m[3][2] = column->offset_z[i];
         }
@@ -2163,6 +2370,11 @@ void C2_HOOK_FASTCALL SmudgeCar(tCar_spec* pCar, int fire_point) {
 
 // FUNCTION: CARMA2_HW 0x004f7cb0
 void C2_HOOK_FASTCALL SetLineModelCols(tU8 pCol) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    /* Async lines copy prepared geometry and read these source colours only on
+     * main. The original prepared line is never queued by MJDrawLine. */
+    if (!C2VitaMJCanSubmit() && !gLine_batch_open) C2VitaMJBarrierSite(C2MJ_SPARKS);
+#endif
 
     if (pCol != 0) {
         gLine_model->vertices[0].red = 0xff;
@@ -2179,6 +2391,10 @@ void C2_HOOK_FASTCALL SetLineModelCols(tU8 pCol) {
         gLine_model->vertices[1].grn = 0xff;
         gLine_model->vertices[1].blu = 0x00;
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (gLine_batch_open) return;
+    if (C2VitaMJCanSubmit() && (C2VitaModelJobsEnabled == 1 || C2VitaModelJobsEnabled == 3 || C2VitaModelJobsEnabled == 4)) return;
+#endif
     BrModelUpdate(gLine_model, BR_MODU_ALL);
 }
 
@@ -2189,14 +2405,29 @@ int C2_HOOK_FASTCALL DrawLine3DThroughBRender(br_vector3* start, br_vector3* end
 int C2_HOOK_FASTCALL DrawLine3D(br_vector3* start, br_vector3* end, br_pixelmap* pScreen, br_pixelmap* pDepth_buffer, br_pixelmap* shade_table) {
     br_vector3 lStart, lEnd;
     br_vector4 projStart, projEnd;
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    int mj_inline_line = 0;
+#endif
 
     if (gNo_2d_effects) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        if (LineBatchAdd(start, end)) return 0x3e7;
+        if (C2VitaMJHooks && MJDrawLine(start, end)) return 0x3e7;
+        /* If a line cannot be snapshotted, keep its update AND draw inline:
+         * a borrowed original line must never escape into the FIFO. */
+        mj_inline_line = C2VitaMJActive();
+        if (mj_inline_line) C2VitaMJEnterSite(C2MJ_MUTATION, C2MJ_SPARKS);
+#endif
         gLine_model->vertices[0].p.v[0] = start->v[0];
         gLine_model->vertices[0].p.v[1] = start->v[1];
         gLine_model->vertices[0].p.v[2] = start->v[2];
         gLine_model->vertices[1].p.v[0] = end->v[0];
         gLine_model->vertices[1].p.v[1] = end->v[1];
         gLine_model->vertices[1].p.v[2] = end->v[2];
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        if (C2VitaMJActive()) BrModelUpdate(gLine_model, BR_MODU_ALL);
+        else
+#endif
         BrModelUpdate(gLine_model, BR_MODU_VERTEX_POSITIONS);
 #ifndef CARPOCALYPSE2_MATCHING
         if (getenv("C2_OBJLOG") != NULL) {
@@ -2213,6 +2444,9 @@ int C2_HOOK_FASTCALL DrawLine3D(br_vector3* start, br_vector3* end, br_pixelmap*
         }
 #endif
         BrZbsSceneRenderAdd(gLine_actor);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        if (mj_inline_line) C2VitaMJLeave();
+#endif
         return 0x3e7;
     }
 
@@ -2528,10 +2762,16 @@ void C2_HOOK_FASTCALL RenderSparks(br_pixelmap* pRender_screen, br_pixelmap* pDe
     if (gNo_2d_effects) {
         BrActorRemove(gLine_actor);
         BrActorAdd(pCamera, gLine_actor);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        LineBatchBegin();
+#endif
     }
 
     if (gAction_replay_mode) {
         ReplaySparks(pRender_screen, pDepth_buffer, pCamera, pTime);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        LineBatchEnd();
+#endif
         if (gNo_2d_effects) {
             BrActorRemove(gLine_actor);
             BrActorAdd(gDont_render_actor, gLine_actor);
@@ -2568,7 +2808,7 @@ void C2_HOOK_FASTCALL RenderSparks(br_pixelmap* pRender_screen, br_pixelmap* pDe
             ts /= 2.0;
         }
         BrVector3Scale(&gSparks[i].length, &gSparks[i].v, ts);
-        ts = pTime * 10.f / (WORLD_SCALE * 100.f);
+        ts = pTime * 10.f / (WORLD_SCALE * 1000.f);
         if (gSparks[i].car != NULL) {
             BrMatrix34ApplyV(&tv, &gSparks[i].length, &gSparks[i].car->car_master_actor->t.t.mat);
             BrVector3Copy(&gSparks[i].length, &tv);
@@ -2611,6 +2851,9 @@ void C2_HOOK_FASTCALL RenderSparks(br_pixelmap* pRender_screen, br_pixelmap* pDe
         }
     }
     AREndPipingSession();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    LineBatchEnd();
+#endif
     if (gNo_2d_effects) {
         BrActorRemove(gLine_actor);
         BrActorAdd(gDont_render_actor, gLine_actor);
@@ -2647,6 +2890,10 @@ void C2_HOOK_FASTCALL RenderRecordedSmokeCircles(void) {
 
     for (i = gN_BR_smoke_structs - 1; i >= 0; i--) {
         smoke = gBR_smoke_pointers[i];
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        if (C2VitaModelJobsEnabled == 4 && MJDrawSmoke(smoke)) continue;
+        C2VitaMJBarrierSite(C2MJ_SMOKE); /* unsupported model: before raw writes */
+#endif
         BrVector3Copy(&gBlend_actor->t.t.translate.t, &smoke->pos);
         gBlend_actor->t.t.mat.m[0][0] = smoke->r;
         gBlend_actor->t.t.mat.m[1][1] = smoke->r / smoke->aspect;
@@ -2828,9 +3075,9 @@ void C2_HOOK_FASTCALL RenderSmoke(br_pixelmap* pRender_screen, br_pixelmap* pDep
             }
             aspect = 1.f + (gSmoke[i].radius - .05f) * 4.f / 2.f;
             if ((gSmoke[i].type & 0x10)) {
-                SmokeCircle3D(&gSmoke[i].pos, gSmoke[i].radius / aspect, gBR_smoke_structs[i].strength, 1.0, pRender_screen, pDepth_buffer, gShade_list[gSmoke[i].type & 0xf], pCamera);
+                SmokeCircle3D(&gSmoke[i].pos, gSmoke[i].radius / aspect, gSmoke[i].strength, 1.0, pRender_screen, pDepth_buffer, gShade_list[gSmoke[i].type & 0xf], pCamera);
             } else {
-                SmokeCircle3D(&gSmoke[i].pos, gSmoke[i].radius, gBR_smoke_structs[i].strength, aspect, pRender_screen, pDepth_buffer, gShade_list[gSmoke[i].type & 0xf], pCamera);
+                SmokeCircle3D(&gSmoke[i].pos, gSmoke[i].radius, gSmoke[i].strength, aspect, pRender_screen, pDepth_buffer, gShade_list[gSmoke[i].type & 0xf], pCamera);
             }
             if (gSmoke[i].pipe_me) {
                 AddSmokeToPipingSession(i, gSmoke[i].type, &gSmoke[i].pos, gSmoke[i].radius, gSmoke[i].strength);

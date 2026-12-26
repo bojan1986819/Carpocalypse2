@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 #include "modsupt.h"
 
 #include "dbsetup.h"
@@ -95,6 +98,9 @@ br_matrix34* C2_HOOK_CDECL BrModelFitMap(br_model* model, int axis_0, int axis_1
 
 // FUNCTION: CARMA2_HW 0x005217e0
 void C2_HOOK_CDECL BrModelFree(br_model* m) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_FREE); /* MJ: drain before mutation/destruction */
+#endif
 
     BrResFree(m);
 }

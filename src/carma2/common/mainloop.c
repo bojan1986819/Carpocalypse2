@@ -418,13 +418,63 @@ static void TestTurn(void) {
 /* port diagnostics (playtest 00.68: two wrecked opponents half in the ground, not reproduced): every
  * 2 s a wrecked opponent whose origin is more than 0.3 m below the track under it is logged with its
  * physics state, once per car until it comes back up. */
+/* port diagnostics (playtest 00.75: the player's car sank half into the ground): every 100 ms the track under the
+ * player's car is probed from 1 m above its origin; when the origin has been more than 0.1 m below that surface
+ * with a wheel on the ground for 0.5 s, one line is logged. Re-armed after 2 s above ground. */
+static void LogUnderground(void) {
+    extern br_scalar C2_HOOK_FASTCALL FindYVerticallyBelow(br_vector3* pPosition);
+    static tU32 next_check, above_since, under_count, reported;
+    tCar_spec* car = &gProgram_state.current_car;
+    br_vector3 probe;
+    br_scalar ground, y, depth;
+    tU32 now = PDGetTotalTime();
+
+    if (gCountdown != 0 || now < next_check || car->car_master_actor == NULL || car->collision_info == NULL) {
+        return;
+    }
+    next_check = now + 100;
+    y = car->car_master_actor->t.t.translate.t.v[1];
+    BrVector3Copy(&probe, &car->car_master_actor->t.t.translate.t);
+    probe.v[1] += 1.f;
+    ground = FindYVerticallyBelow(&probe);
+    depth = ground - y;
+    if (ground > -100.f && depth > .1f && depth < 1.f && car->number_of_wheels_on_ground >= 1) {
+        above_since = 0;
+        if (++under_count >= 5 && !reported) {
+            tPhysics_object* o = car->collision_info;
+            reported = 1;
+            dr_dprintf("UNDERGROUND pos=(%.3f,%.3f,%.3f) ground_y=%.3f depth=%.3f bbh=%.3f v=(%.3f,%.3f,%.3f) omega=(%.3f,%.3f,%.3f) wheels_on_ground=%d race_time=%d",
+                car->car_master_actor->t.t.translate.t.v[0], y, car->car_master_actor->t.t.translate.t.v[2], ground, depth,
+                o->bb1.max.v[1] - o->bb1.min.v[1], o->v.v[0], o->v.v[1], o->v.v[2], o->omega.v[0], o->omega.v[1], o->omega.v[2],
+                car->number_of_wheels_on_ground, (int)GetRaceTime());
+#ifdef __vita__
+            {
+                extern void C2VitaLog(const char* format, ...);
+                C2VitaLog("UNDERGROUND y=%.3f ground_y=%.3f depth=%.3f race_time=%d\n", y, ground, depth, (int)GetRaceTime());
+            }
+#endif
+        }
+    } else {
+        under_count = 0;
+        if (above_since == 0) {
+            above_since = now;
+        } else if (now - above_since >= 2000) {
+            reported = 0;
+        }
+    }
+}
+
 static void LogSunkWrecks(void) {
     extern br_scalar C2_HOOK_FASTCALL FindYVerticallyBelow(br_vector3* pPosition);
     static tU32 next_check;
     static unsigned char reported[30];
     int i;
 
-    if (gCountdown != 0 || PDGetTotalTime() < next_check) {
+    if (gCountdown != 0) {
+        memset(reported, 0, sizeof(reported)); /* another race: other wrecks */
+        return;
+    }
+    if (PDGetTotalTime() < next_check) {
         return;
     }
     next_check = PDGetTotalTime() + 2000;
@@ -452,6 +502,25 @@ static void LogSunkWrecks(void) {
                     extern void C2VitaLog(const char* format, ...);
                     C2VitaLog("SUNK WRECK opponent %d y=%.2f ground=%.2f physics=%d objective=%d up=%.2f\n", i, y, ground,
                         opponent->physics_me, opponent->current_objective, car->car_master_actor->t.t.mat.m[1][1]);
+                }
+#endif
+            } else if (car->collision_info != NULL && gNet_mode == eNet_mode_none && !gAction_replay_mode
+                    && BrVector3LengthSquared(&car->collision_info->v) < .25f) {
+                /* Still down there two seconds later and lying still: its wheels' rays start below the road and
+                 * never find it again, so it would stay half buried. Put it back on the surface. */
+                br_scalar lift = ground - y + .02f;
+                car->car_master_actor->t.t.translate.t.v[1] += lift;
+                car->collision_info->transform_matrix.m[3][1] += lift;
+                car->pos.v[1] += lift;
+                BrVector3Set(&car->collision_info->v, 0.f, 0.f, 0.f);
+                BrVector3Set(&car->collision_info->omega, 0.f, 0.f, 0.f);
+                SetCollisionInfoDoNothingChain(car->collision_info, 0);
+                reported[i] = 0;
+                dr_dprintf("SUNK WRECK opponent %d '%s' lifted by %.2f", i, car->driver_name, lift);
+#ifdef __vita__
+                {
+                    extern void C2VitaLog(const char* format, ...);
+                    C2VitaLog("SUNK WRECK opponent %d lifted by %.2f\n", i, lift);
                 }
 #endif
             }
@@ -540,6 +609,264 @@ static void TestWreck(void) {
                 car->car_master_actor->t.t.translate.t.v[1] - ground);
         }
     }
+}
+
+/* Test harness: C2_TEST_POSLOG=<s> logs every <s> seconds of the race (default 5) the player's and each
+ * opponent's position, speed, ground contact, knackered and sleeping flags, plus the player's distance travelled
+ * (physics-regression comparison between builds). */
+static void TestPosLog(void) {
+    static tU32 go_time, next_log;
+    static float dist, last_x, last_z;
+    static int have_last;
+    const char* e = getenv("C2_TEST_POSLOG");
+    tCar_spec* player = &gProgram_state.current_car;
+    tU32 now = PDGetTotalTime();
+    int i, n;
+
+    if (e == NULL || gCountdown != 0 || player->car_master_actor == NULL || player->collision_info == NULL) {
+        return;
+    }
+    if (go_time == 0) {
+        go_time = now;
+        next_log = now;
+    }
+    if (have_last) {
+        float dx = player->car_master_actor->t.t.translate.t.v[0] - last_x;
+        float dz = player->car_master_actor->t.t.translate.t.v[2] - last_z;
+        float d = (float)sqrt(dx * dx + dz * dz);
+        if (d < 5.f) {
+            dist += d;
+        }
+    }
+    last_x = player->car_master_actor->t.t.translate.t.v[0];
+    last_z = player->car_master_actor->t.t.translate.t.v[2];
+    have_last = 1;
+    if (now < next_log) {
+        return;
+    }
+    next_log = now + (tU32)(atof(e) > 0 ? atof(e) * 1000.0 : 5000.0);
+    n = GetCarCount(eVehicle_opponent);
+#ifdef __vita__
+    {
+        extern void C2VitaLog(const char* format, ...);
+        tPhysics_object* o = player->collision_info;
+        int alive = 0, asleep = 0, fast = 0, low = 0;
+        float minv = 1e9f, maxv = 0.f;
+        C2VitaLog("POSLOG t=%d player pos=(%.1f,%.1f,%.1f) speed=%.2f wheels=%d sleep=%d dist=%.0f\n",
+            (int)((now - go_time) / 1000), player->car_master_actor->t.t.translate.t.v[0],
+            player->car_master_actor->t.t.translate.t.v[1], player->car_master_actor->t.t.translate.t.v[2],
+            (float)sqrt(o->v.v[0] * o->v.v[0] + o->v.v[1] * o->v.v[1] + o->v.v[2] * o->v.v[2]),
+            player->number_of_wheels_on_ground, o->disable_move_rotate, dist);
+        for (i = 0; i < n; i++) {
+            tCar_spec* car = GetCarSpec(eVehicle_opponent, i);
+            float s;
+            if (car == NULL || car->car_master_actor == NULL || car->collision_info == NULL) {
+                continue;
+            }
+            o = car->collision_info;
+            s = (float)sqrt(o->v.v[0] * o->v.v[0] + o->v.v[1] * o->v.v[1] + o->v.v[2] * o->v.v[2]);
+            if (!car->knackered) {
+                alive++;
+                if (s < minv) minv = s;
+                if (s > maxv) maxv = s;
+            }
+            if (o->disable_move_rotate) asleep++;
+            if (s > 60.f) fast++;
+            if (car->car_master_actor->t.t.translate.t.v[1] < player->car_master_actor->t.t.translate.t.v[1] - 150.f) low++;
+            C2VitaLog("POSLOG   opp %d pos=(%.1f,%.1f,%.1f) speed=%.2f knack=%d sleep=%d\n", i,
+                car->car_master_actor->t.t.translate.t.v[0], car->car_master_actor->t.t.translate.t.v[1],
+                car->car_master_actor->t.t.translate.t.v[2], s, car->knackered, o->disable_move_rotate);
+        }
+        C2VitaLog("POSLOG   summary opponents=%d alive=%d asleep=%d fast(>60)=%d far_below_player=%d alive_speed_min=%.1f max=%.1f\n",
+            n, alive, asleep, fast, low, alive ? minv : 0.f, maxv);
+    }
+#else
+    (void)n; (void)i;
+#endif
+}
+
+/* Test harness: C2_TEST_BENCH=<stops>,<frames per stop>[,<glide speed>] (defaults 12,300,0) is a
+ * frame-rate benchmark. The game clock runs on approximately 1/60 s per rendered frame (sdl3.c); the RNG is
+ * seeded (C2_TEST_BENCH_SEED, default 1234). The player car is put at
+ * the first node of the same path sections as C2_TEST_TOUR (stride 37) for <frames per stop> frames each, facing
+ * along the section, optionally gliding forward at the given speed; frame times are collected by vita_perf.c
+ * (BENCH lines) and the run ends by itself. Checkpoints hash camera/player transforms and opponent positions
+ * separately; neither hash establishes that the entire simulation is identical. */
+#ifdef __vita__
+static int gTest_bench_frame, gTest_bench_stop_frame;
+static float gTest_bench_glide;
+static br_matrix34 gTest_bench_path;
+#endif
+static void TestBench(void) {
+    static int active, started, stops = 12, per_stop = 300, frame, stop;
+    static float glide;
+    static unsigned seed = 1234;
+    const char* e = getenv("C2_TEST_BENCH");
+    tCar_spec* car = &gProgram_state.current_car;
+    int count = gProgram_state.AI_vehicles.number_of_path_sections;
+
+    if (e == NULL || count <= 0) {
+        return;
+    }
+    if (!active) {
+        active = 1;
+        sscanf(e, "%d,%d,%f", &stops, &per_stop, &glide);
+        if (getenv("C2_TEST_BENCH_SEED") != NULL) {
+            seed = (unsigned)atoi(getenv("C2_TEST_BENCH_SEED"));
+        }
+        if (stops < 1) stops = 12;
+        if (per_stop < 1) per_stop = 300;
+        srand(seed);
+        if (getenv("C2_TEST_YON") != NULL) {
+            extern void C2_HOOK_STDCALL SetYon(br_scalar pYon);
+            SetYon((br_scalar)atof(getenv("C2_TEST_YON"))); /* draw distance for this run only */
+        }
+#ifdef __vita__
+        {
+            extern void C2BenchClockStart(void);
+            extern void C2VitaLog(const char* format, ...);
+            C2BenchClockStart();
+            C2VitaLog("BENCH start stops=%d frames_per_stop=%d glide=%.1f seed=%u\n", stops, per_stop, glide, seed);
+        }
+#endif
+    }
+    if (gCountdown != 0) {
+        return;
+    }
+    if (!started) {
+        started = 1;
+        srand(seed);
+#ifdef __vita__
+        C2VitaBenchBegin();
+#endif
+    }
+    if (gTimer < 120000) {
+        gTimer = 120000; /* the benchmark must not end the race */
+    }
+    if (frame % per_stop == 0) {
+        tPath_section* section;
+        br_vector3 p0, p1, d;
+        br_matrix34 m;
+        float l;
+        int n;
+
+#ifdef __vita__
+        if (frame > 0) {
+            C2VitaBenchStop(stop - 1);
+        }
+#endif
+        if (stop >= stops) {
+#ifdef __vita__
+            extern void C2VitaTestQuitNow(void);
+            extern void C2VitaLog(const char* format, ...);
+            C2VitaBenchEnd();
+            C2VitaLog("BENCH done\n");
+            C2VitaTestQuitNow();
+#endif
+            return;
+        }
+        section = &gProgram_state.AI_vehicles.path_sections[(stop * 37) % count];
+        BrVector3Copy(&p0, &gProgram_state.AI_vehicles.path_nodes[section->node_indices[0]].pos);
+        BrVector3Copy(&p1, &gProgram_state.AI_vehicles.path_nodes[section->node_indices[1]].pos);
+        BrVector3Sub(&d, &p0, &p1);
+        l = sqrtf(d.v[0] * d.v[0] + d.v[2] * d.v[2]);
+        if (l < 1e-3f) {
+            d.v[0] = 0.f;
+            d.v[2] = 1.f;
+            l = 1.f;
+        }
+        BrMatrix34Identity(&m);
+        m.m[2][0] = d.v[0] / l; m.m[2][1] = 0.f; m.m[2][2] = d.v[2] / l;
+        m.m[0][0] = d.v[2] / l; m.m[0][1] = 0.f; m.m[0][2] = -d.v[0] / l;
+        m.m[3][0] = p0.v[0];
+        m.m[3][1] = p0.v[1] + .3f;
+        m.m[3][2] = p0.v[2];
+        for (n = 0; n < (int)CARPOCALYPSE2_ASIZE(car->last_safe_positions); n++) {
+            BrMatrix34Copy(&car->last_safe_positions[n], &m);
+        }
+        FlipUpCar(car);
+        TotallyRepairCar();
+#ifdef __vita__
+        {
+            extern void C2VitaLog(const char* format, ...);
+            C2VitaBenchSkip(3);
+            C2VitaLog("BENCH stop %d section %d pos=%.1f,%.1f,%.1f\n", stop, (stop * 37) % count, p0.v[0], p0.v[1], p0.v[2]);
+        }
+#endif
+#ifdef __vita__
+        BrMatrix34Copy(&gTest_bench_path, &m);
+        gTest_bench_stop_frame = frame;
+        gTest_bench_glide = glide;
+#endif
+        stop++;
+    }
+    if (glide > 0.f && car->collision_info != NULL) {
+        br_vector3 fwd;
+        BrVector3Negate(&fwd, (br_vector3*)car->collision_info->transform_matrix.m[2]);
+        car->collision_info->v.v[0] = fwd.v[0] * glide;
+        car->collision_info->v.v[2] = fwd.v[2] * glide;
+    }
+    frame++;
+#ifdef __vita__
+    gTest_bench_frame = frame;
+#endif
+}
+
+/* Test harness: C2_TEST_DRIVE=<frames> (default 3600) is the driving benchmark: from the start of the race the
+ * player car accelerates all the time, and with C2_TEST_RAM it is put behind an opponent again and again. The game
+ * clock runs at 1/60 s per rendered frame from a fixed time and the RNG is seeded, so every run (and every
+ * renderer setting) plays the same race: BENCH CHK lines hash it. Ends the run by itself. */
+int gC2_test_accelerate;
+static void TestDrive(void) {
+    static int active, frame, frames = 3600;
+    const char* e = getenv("C2_TEST_DRIVE");
+    if (e == NULL) {
+        return;
+    }
+#ifdef __vita__
+    {
+        extern void C2BenchClockStart(void);
+        extern void C2VitaLog(const char* format, ...);
+        extern void C2VitaTestQuitNow(void);
+        if (!active) {
+            active = 1;
+            if (atoi(e) > 0) {
+                frames = atoi(e);
+            }
+            C2BenchClockStart();
+            srand(1234);
+        }
+        if (gCountdown != 0) {
+            return;
+        }
+        if (frame == 0) {
+            srand(1234);
+            C2VitaLog("BENCH drive frames=%d\n", frames);
+        }
+        if (frame == 60) {
+            C2VitaBenchBegin();
+        }
+        gC2_test_accelerate = 1;
+        {
+            int unit;
+            for (unit = 0; unit < (int)CARPOCALYPSE2_ASIZE(gProgram_state.current_car.damage_units); unit++) {
+                gProgram_state.current_car.damage_units[unit].damage_level = 0; /* a wasted player ends the race */
+            }
+        }
+        gTest_bench_frame = ++frame;
+        if (gTimer < 120000) {
+            gTimer = 120000;
+        }
+        if (frame > 60 && (frame - 60) % 600 == 0) {
+            C2VitaBenchStop((frame - 60) / 600);
+        }
+        if (frame == frames + 60) {
+            C2VitaBenchEnd();
+            C2VitaLog("BENCH done\n");
+            C2VitaTestQuitNow();
+        }
+    }
+#endif
 }
 
 /* Test harness: C2_TEST_POWERUPS=<first>,<last>[,<ms>] gives the player powerups first..last one
@@ -739,6 +1066,77 @@ static void TestRam(void) {
         target->damage_units[eDamage_driver].damage_level, m.m[3][0], m.m[3][1], m.m[3][2]);
 }
 
+/* Test harness: C2_TEST_KILLALL=<s> wastes the next running opponent every <s> seconds of the race (first one after
+ * <s>), through DoDamage on the driver (C2_TEST_KILLUNIT=<unit>, default driver, 99 points) like the playtest wastings;
+ * the race keeps running afterwards so a NaN that shows up seconds later is caught by the NANCF/NANSPEC probes. */
+static void TestKillAll(void) {
+    static tU32 next_time;
+    static int next_opponent;
+    const char* e = getenv("C2_TEST_KILLALL");
+    int i, alive, count = GetCarCount(eVehicle_opponent);
+
+    if (e == NULL || gCountdown != 0 || count <= 0) {
+        next_time = 0;
+        return;
+    }
+    if (next_time == 0) {
+        next_time = PDGetTotalTime() + (tU32)(atof(e) * 1000.f);
+        return;
+    }
+    if (PDGetTotalTime() < next_time) {
+        return;
+    }
+    next_time = PDGetTotalTime() + (tU32)(atof(e) * 1000.f);
+    for (i = 0, alive = 0; i < count; i++) {
+        tCar_spec* c = GetCarSpec(eVehicle_opponent, i);
+        alive += c != NULL && !c->knackered;
+    }
+    if (alive <= 2) {
+        return; /* keep the race running */
+    }
+    for (i = 0; i < count; i++) {
+        tCar_spec* victim = GetCarSpec(eVehicle_opponent, (next_opponent + i) % count);
+        if (victim != NULL && !victim->knackered) {
+            const char* u = getenv("C2_TEST_KILLUNIT");
+            int unit = u != NULL ? atoi(u) : (int)eDamage_driver;
+
+            next_opponent = (next_opponent + i + 1) % count;
+            victim->last_hit_by = &gProgram_state.current_car;
+            victim->time_last_hit = PDGetTotalTime();
+            DoDamage(victim, (tDamage_type)unit, 99);
+            dr_dprintf("TEST KILLALL '%s' unit=%d knackered=%d speed=%.2f", victim->driver_name, unit, victim->knackered, victim->speed);
+            if (getenv("C2_TEST_KILLALL_SINK") != NULL && victim->collision_info != NULL && victim->car_master_actor != NULL) {
+                /* playtest 00.75: the NaN car was a wreck sunk 0.35 into the ground (SUNK WRECK) and tilted (up=0.48).
+                 * C2_TEST_KILLALL_SINK=<depth>[,<tilt degrees>] puts the victim there. */
+                extern br_scalar C2_HOOK_FASTCALL FindYVerticallyBelow(br_vector3* pPosition);
+                br_matrix34* m = &victim->collision_info->transform_matrix;
+                float depth = 0.35f, tilt = 0.f, c, sn;
+                br_vector3 probe;
+                br_scalar ground;
+                int a;
+
+                sscanf(getenv("C2_TEST_KILLALL_SINK"), "%f,%f", &depth, &tilt);
+                probe.v[0] = m->m[3][0];
+                probe.v[1] = m->m[3][1] + 1.f;
+                probe.v[2] = m->m[3][2];
+                ground = FindYVerticallyBelow(&probe);
+                c = (float)cos(tilt * 3.14159265f / 180.f);
+                sn = (float)sin(tilt * 3.14159265f / 180.f);
+                for (a = 0; a < 3; a++) {
+                    float x = m->m[0][a], y = m->m[1][a];
+                    m->m[0][a] = c * x + sn * y;
+                    m->m[1][a] = c * y - sn * x;
+                }
+                m->m[3][1] = ground - depth;
+                BrMatrix34Copy(&victim->car_master_actor->t.t.mat, m);
+                victim->collision_info->v.v[0] = victim->collision_info->v.v[1] = victim->collision_info->v.v[2] = 0.f;
+                dr_dprintf("TEST KILLALL sunk '%s' ground=%.2f y=%.2f up=%.2f", victim->driver_name, ground, m->m[3][1], m->m[1][1]);
+            }
+            break;
+        }
+    }
+}
+
 /* First twelve seconds only, for countdown/start-grid investigations. */
 static void LogRaceStart(void) {
     static tU32 previous_start, previous_sample;
@@ -802,11 +1200,20 @@ void C2_HOOK_FASTCALL MungeAIWorld(tU32 pFrame_period) {
     TestPlaceAtSmashTarget();
     TestTour();
     TestRam();
+    TestKillAll();
     TestTurn();
     TestPowerups();
     TestWreck();
+    TestPosLog();
+    TestBench();
+    TestDrive();
     TestRaces();
     LogSunkWrecks();
+    LogUnderground();
+    {
+        extern void C2PortCameraTick(void);
+        C2PortCameraTick();
+    }
     {
         /* heap-corruption tripwire (drmem.c), about once a second of game time */
         extern void C2_HOOK_FASTCALL C2CheckRegistriesAt(const char* pTitle);
@@ -846,6 +1253,21 @@ void C2_HOOK_FASTCALL CalculateCameraStuff(tU32 pCamera_period) {
 
     gOur_pos = &gPlayer_car_master_actor->t.t.translate.t;
     PositionExternalCamera(&gProgram_state.current_car, pCamera_period);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (gTest_bench_frame > 0 && !gC2_test_accelerate) {
+        int axis;
+        float distance = gTest_bench_glide > 0.f
+            ? gTest_bench_glide * (gTest_bench_frame - 1 - gTest_bench_stop_frame) / 60.f : 0.f;
+        /* The camera is parented to the universe. Follow the path rather than physics history. */
+        BrMatrix34Copy(&gCamera->t.t.mat, &gTest_bench_path);
+        for (axis = 0; axis < 3; axis++) {
+            gCamera->t.t.mat.m[1][axis] = gTest_bench_path.m[1][axis] * 0.97f - gTest_bench_path.m[2][axis] * 0.2431049f;
+            gCamera->t.t.mat.m[2][axis] = gTest_bench_path.m[2][axis] * 0.97f + gTest_bench_path.m[1][axis] * 0.2431049f;
+            gCamera->t.t.mat.m[3][axis] = gTest_bench_path.m[3][axis] + gTest_bench_path.m[2][axis] * (4.f - distance);
+        }
+        gCamera->t.t.mat.m[3][1] += 2.f;
+    }
+#endif
     BrActorToActorMatrix34(&gCamera_to_world, gCamera, gUniverse_actor);
     BrActorToActorMatrix34(&gRearview_camera_to_world, gRearview_camera, gUniverse_actor);
     gCamera_to_horiz_angle = FastScalarArcTan2(gCamera_to_world.m[2][1], gCamera_to_world.m[1][1]);
@@ -970,6 +1392,13 @@ tRace_result C2_HOOK_FASTCALL MainGameLoop(void) {
     gTime_bonus_start = 0;
     gTime_bonus_state = 0;
     ARMainLoopStart();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (getenv("C2_TEST_BENCH") != NULL || getenv("C2_TEST_DRIVE") != NULL) {
+        extern void C2BenchClockStart(void);
+        C2BenchClockStart();
+        srand(1234);
+    }
+#endif
     gActual_last_tick_count = PDGetTotalTime();
     gFrame_period = 100;
     gQueued_wasted_messages_count = 0;
@@ -1031,10 +1460,19 @@ tRace_result C2_HOOK_FASTCALL MainGameLoop(void) {
 #ifdef __vita__
         C2VitaPhaseMark(C2VP_O_PRE);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        C2VitaSlowStep(NULL);
+#endif
         InitSmashQueue();
         CheckSystemKeys(1);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        C2VitaSlowStep("CheckSystemKeys");
+#endif
         InitialiseExtraRenders();
         NetReceiveAndProcessMessages();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        C2VitaSlowStep("net");
+#endif
 
         if (gHost_abandon_game || gProgram_state.prog_status == eProg_idling) {
             break;
@@ -1043,11 +1481,20 @@ tRace_result C2_HOOK_FASTCALL MainGameLoop(void) {
             ToggleMap();
         }
         ResetGrooveFlags();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        C2VitaSlowStep("grooves");
+#endif
         ServiceGameInRace();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        C2VitaSlowStep("ServiceGameInRace");
+#endif
         EnterUserMessage();
         ARService();
         ResetLollipopQueue();
         MungePalette();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        C2VitaSlowStep("palette");
+#endif
 
         window_inactive = PDIsWindowInactive();
         if (window_inactive) {
@@ -1152,6 +1599,81 @@ tRace_result C2_HOOK_FASTCALL MainGameLoop(void) {
         DoWheelDamage(gFrame_period);
         CalculateFrameRate();
         CameraBugFix(&gProgram_state.current_car, gCamera_period);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        if (gTest_bench_frame > 0 && gTest_bench_frame % 300 == 1) {
+            extern void C2VitaLog(const char* format, ...);
+            br_matrix34 camera_matrix;
+            unsigned camera_hash = 2166136261u, player_hash = 2166136261u, sim_hash = 2166136261u;
+            unsigned bits;
+            int i, j, k, n = GetCarCount(eVehicle_opponent);
+            tCar_spec* player = &gProgram_state.current_car;
+            BrActorToActorMatrix34(&camera_matrix, gCamera, gUniverse_actor);
+            for (i = 0; i < 4; i++) {
+                for (j = 0; j < 3; j++) {
+                    memcpy(&bits, &camera_matrix.m[i][j], sizeof(bits));
+                    camera_hash = (camera_hash ^ bits) * 16777619u;
+                    memcpy(&bits, &player->car_master_actor->t.t.mat.m[i][j], sizeof(bits));
+                    player_hash = (player_hash ^ bits) * 16777619u;
+                }
+            }
+            for (i = 0; i < n; i++) {
+                tCar_spec* c = GetCarSpec(eVehicle_opponent, i);
+                if (c != NULL && c->car_master_actor != NULL) {
+                    for (k = 0; k < 3; k++) {
+                        memcpy(&bits, &c->car_master_actor->t.t.translate.t.v[k], sizeof(bits));
+                        sim_hash = (sim_hash ^ bits) * 16777619u;
+                    }
+                }
+            }
+            C2VitaLog("BENCH CHK frame=%d camera=%08x player=%08x opponents=%08x count=%d\n",
+                gTest_bench_frame, camera_hash, player_hash, sim_hash, n);
+        }
+        {
+            /* C2_TEST_CHKALL=a-b: the state of every car in each frame, to find the first difference of two builds. */
+            static int from = -1, to;
+            if (from < 0) {
+                const char* range = getenv("C2_TEST_CHKALL");
+                from = 0;
+                if (range == NULL || sscanf(range, "%d-%d", &from, &to) != 2) {
+                    from = to = 0;
+                }
+            }
+            {
+                extern int gC2_rand_trace;
+                static int trace_from = -1, trace_to;
+                if (trace_from < 0) {
+                    const char* range = getenv("C2_TEST_RANDTRACE");
+                    trace_from = 0;
+                    if (range == NULL || sscanf(range, "%d-%d", &trace_from, &trace_to) != 2) {
+                        trace_from = trace_to = 0;
+                    }
+                }
+                gC2_rand_trace = gTest_bench_frame >= trace_from && gTest_bench_frame < trace_to;
+            }
+            if (gTest_bench_frame >= from && gTest_bench_frame < to) {
+                extern void C2VitaLog(const char* format, ...);
+                extern unsigned C2RandState(void);
+                extern unsigned gC2_rand_calls;
+                C2VitaLog("CHKRAND %d state=%08x calls=%u\n", gTest_bench_frame, C2RandState(), gC2_rand_calls);
+                int i, k, n = GetCarCount(eVehicle_opponent);
+                for (i = -1; i < n; i++) {
+                    tCar_spec* c = i < 0 ? &gProgram_state.current_car : GetCarSpec(eVehicle_opponent, i);
+                    unsigned v[9], damage = 0;
+                    if (c == NULL || c->car_master_actor == NULL || c->collision_info == NULL) {
+                        continue;
+                    }
+                    memcpy(&v[0], &c->car_master_actor->t.t.translate.t, 12);
+                    memcpy(&v[3], &c->collision_info->v, 12);
+                    memcpy(&v[6], &c->collision_info->omega, 12);
+                    for (k = 0; k < 12; k++) {
+                        damage = damage * 31 + c->damage_units[k].damage_level;
+                    }
+                    C2VitaLog("CHKALL %d car=%d p=%08x,%08x,%08x v=%08x,%08x,%08x w=%08x,%08x,%08x d=%08x\n", gTest_bench_frame, i,
+                        v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], damage);
+                }
+            }
+        }
+#endif
         if (!gAction_replay_mode) {
             /* MungeHeadups() inlined to match retail codegen */
             {
@@ -1408,6 +1930,18 @@ tRace_result C2_HOOK_FASTCALL MainGameLoop(void) {
 #ifdef __vita__
         C2VitaPhaseMark(C2VP_O_LOD);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        if (gWait_for_it == 0) {
+            extern void C2VitaPrepareDeferredHUD(void);
+            C2VitaPrepareDeferredHUD();
+        }
+#endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        {
+            extern void C2VitaLoadTick(void);
+            C2VitaLoadTick();
+        }
+#endif
         DoLODCarModels();
         MungeLightingEffects();
 
@@ -1421,7 +1955,13 @@ tRace_result C2_HOOK_FASTCALL MainGameLoop(void) {
 #ifdef __vita__
             C2VitaPerfBegin(C2VP_RENDER);
 #endif
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            { extern int gC2_defer_allowed; gC2_defer_allowed = 1; }
+#endif
             RenderAFrame(1);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            { extern int gC2_defer_allowed; gC2_defer_allowed = 0; }
+#endif
 #ifdef __vita__
             C2VitaPerfEnd(C2VP_RENDER);
             C2VitaPhaseMark(255);
@@ -1447,6 +1987,12 @@ tRace_result C2_HOOK_FASTCALL MainGameLoop(void) {
             if (!gAction_replay_mode) {
                 tU32 start_menu_time;
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+                {
+                    extern void C2VitaWaitRenderJobs(void);
+                    C2VitaWaitRenderJobs();
+                }
+#endif
                 if (gMap_view == 2) {
                     ToggleMap();
                 }
@@ -1497,6 +2043,12 @@ tRace_result C2_HOOK_FASTCALL MainGameLoop(void) {
             break;
         }
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    {
+        extern void C2VitaWaitRenderJobs(void);
+        C2VitaWaitRenderJobs();
+    }
+#endif
     if (gCredits_post_race >= 0) {
         gProgram_state.credits = gCredits_post_race + gTotal_bonus_post_race;
     }
@@ -1506,6 +2058,12 @@ tRace_result C2_HOOK_FASTCALL MainGameLoop(void) {
         extern void C2PortCameraRaceEnd(void);
         C2PortCameraRaceEnd();
     }
+#ifdef __vita__
+    {
+        extern void C2BenchClockStop(void);
+        C2BenchClockStop();
+    }
+#endif
 #endif
     PrintMemoryDump(0, "JUST EXITED MAINLOOP");
     FadePaletteDown();

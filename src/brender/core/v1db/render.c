@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 #include "render.h"
 
 #include "actsupt.h"
@@ -30,11 +33,64 @@ const char* gDebug_render_model_name;
 const char* gDebug_render_material_name;
 #endif
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include <stdint.h>
+#include <string.h>
+#define VITA_SUBTREE_SLOTS 4096
+typedef struct {
+    const br_actor* actor;
+    unsigned generation;
+    int empty;
+} vita_subtree_entry;
+static vita_subtree_entry vita_subtrees[VITA_SUBTREE_SLOTS];
+static unsigned vita_traversal_generation = 1;
+void C2VitaInvalidateTraversal(void) {
+    if (++vita_traversal_generation == 0) {
+        memset(vita_subtrees, 0, sizeof(vita_subtrees));
+        vita_traversal_generation = 1;
+    }
+}
+/* Cache only for this traversal; rebuild against live actor fields every
+ * RenderAdd, even without add/remove or BrModelUpdate notifications. Do not
+ * infer emptiness from visibility, render style or inherited models. */
+static int vita_subtree_empty(const br_actor* actor) {
+    extern int C2TrackBatchSkipsActor(const br_actor*, const br_model*);
+    uintptr_t key = (uintptr_t)actor;
+    unsigned slot = (unsigned)((key >> 4) ^ (key >> 16)) & (VITA_SUBTREE_SLOTS - 1);
+    vita_subtree_entry* entry = vita_subtrees + slot;
+    const br_actor* child;
+    int empty = 1;
+    if (entry->actor == actor && entry->generation == vita_traversal_generation) return entry->empty;
+    if (actor->type == BR_ACTOR_MODEL && (!actor->model || !C2TrackBatchSkipsActor(actor, actor->model))) {
+        empty = 0;
+    } else {
+        for (child = actor->children; child; child = child->next) {
+            if (!vita_subtree_empty(child)) { empty = 0; break; }
+        }
+    }
+    entry->actor = actor; entry->generation = vita_traversal_generation; entry->empty = empty;
+    return empty;
+}
+#endif
+
 // FUNCTION: CARMA2_HW 0x00521890
 #if defined(__vita__)
 static void BrDbModelRender_timed(br_actor* actor, br_model* model, br_material* material, void* render_data, br_uint_8 style, int on_screen, int use_custom);
+extern int C2VitaSlowLog;
 void C2_HOOK_CDECL BrDbModelRender(br_actor* actor, br_model* model, br_material* material, void* render_data, br_uint_8 style, int on_screen, int use_custom) {
     VPB(C2VP_G_MODEL);
+    if (C2VitaSlowLog) { /* C2_TEST_SLOW=1: which models make a frame's spike */
+        extern unsigned long long C2VitaGLTicksNS(void);
+        extern unsigned long long C2VitaModelUpdateNS;
+        extern void C2VitaLog(const char* format, ...);
+        unsigned long long t0 = C2VitaGLTicksNS(), u0 = C2VitaModelUpdateNS, t;
+        BrDbModelRender_timed(actor, model, material, render_data, style, on_screen, use_custom);
+        t = C2VitaGLTicksNS() - t0;
+        if (t > 3000000ull && use_custom)
+            C2VitaLog("SLOW MODEL %s actor %s us=%u update_us=%u groups=%d\n", model != NULL && model->identifier ? model->identifier : "?",
+                actor != NULL && actor->identifier ? actor->identifier : "?", (unsigned)(t / 1000), (unsigned)((C2VitaModelUpdateNS - u0) / 1000),
+                model != NULL && model->prepared != NULL ? (int)((v11model*)model->prepared)->ngroups : -1);
+    } else
     BrDbModelRender_timed(actor, model, material, render_data, style, on_screen, use_custom);
     VPE(C2VP_G_MODEL);
 }
@@ -68,7 +124,16 @@ void C2_HOOK_CDECL BrDbModelRender(br_actor* actor, br_model* model, br_material
 #endif
     v1db.model_to_screen_valid = 0;
     if (use_custom && (model->flags & BR_MODF_CUSTOM)) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        /* MJ: game model callbacks (JitModelUpdate, colour cycle, powerups, ped limbs)
+         * only mutate through BrModelUpdate & co., which carry their own barriers,
+         * so the callback itself needs no inline scope (C2_TEST_MJ_CBINLINE=1 restores it). */
+        int c2_mj_cb_scope = C2VitaModelJobsEnabled && C2VitaMJCallbackScope();
+#endif
         model->custom(actor, model, material, render_data, style, on_screen);
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        if (c2_mj_cb_scope) C2VitaMJLeave();
+#endif
         return;
     }
     if (model->prepared == NULL && model->stored == NULL) {
@@ -132,6 +197,9 @@ void C2_HOOK_CDECL BrDbModelRender(br_actor* actor, br_model* model, br_material
             { BRT_MAX_V2_F },
             { BR_NULL_TOKEN },
         };
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        C2VitaMJEnterSite(C2MJ_CALLBACK, C2MJ_CB_BOUNDS);
+#endif
         v1db.renderer->dispatch->_stateDefault(v1db.renderer, 0x20);
         RenderStyleCalls[style](actor, model, material, render_data, style, on_screen);
         v1db.renderer->dispatch->_partQueryMany(v1db.renderer, BRT_BOUNDS, 0, tv2, bounds_buffer, sizeof(bounds_buffer), &r);
@@ -172,6 +240,9 @@ void C2_HOOK_CDECL BrDbModelRender(br_actor* actor, br_model* model, br_material
         if (int_bounds[0] <= int_bounds[2] && int_bounds[1] <= int_bounds[3]) {
             v1db.bounds_call(actor, model, material, render_data, style, &v1db.model_to_screen, int_bounds);
         }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        C2VitaMJLeave();
+#endif
     }
 }
 
@@ -216,6 +287,10 @@ void C2_HOOK_STDCALL actorRender(br_actor* ap, br_model* model, br_material* mat
 #if !defined(CARPOCALYPSE2_MATCHING) && defined(__vita__)
     {
         extern unsigned C2VitaActorCounts[4]; /* test: actors walked (all, model, identity transform, skipped) */
+        __builtin_prefetch(ap->next); /* harmless for NULL */
+        __builtin_prefetch((const char*)ap->next + 32);
+        __builtin_prefetch(ap->children);
+        C2VitaPerfCount(C2VPC_ACTORS);
         C2VitaActorCounts[0]++;
         C2VitaActorCounts[1] += ap->type == BR_ACTOR_MODEL;
         C2VitaActorCounts[2] += ap->t.type == BR_TRANSFORM_IDENTITY;
@@ -234,6 +309,12 @@ void C2_HOOK_STDCALL actorRender(br_actor* ap, br_model* model, br_material* mat
     if (style == BR_RSTYLE_NONE) {
         return;
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (C2VitaOptEnabled(2) && vita_subtree_empty(ap)) {
+        C2VitaPerfCount(C2VPC_SUBTREES);
+        return;
+    }
+#endif
     this_material = ap->material != NULL ? ap->material : material;
     this_model = ap->model != NULL ? ap->model : model;
     this_render_data = ap->render_data != NULL ? ap->render_data : render_data;
@@ -255,18 +336,27 @@ void C2_HOOK_STDCALL actorRender(br_actor* ap, br_model* model, br_material* mat
         switch (ap->type) {
         case BR_ACTOR_MODEL:
             APB(C2VP_A_ONSCREEN); s = BrOnScreenCheck(&this_model->bounds); APE();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            if (s == BRT_REJECT) C2VitaPerfCount(C2VPC_CULLED);
+#endif
             if (s != BRT_REJECT) {
                 BrDbModelRender(ap, this_model, this_material, this_render_data, style, s, 1);
             }
             break;
         case BR_ACTOR_BOUNDS:
-            APB(C2VP_A_ONSCREEN); s = BrOnScreenCheck(&this_model->bounds); APE();
+            APB(C2VP_A_ONSCREEN); s = BrOnScreenCheck((br_bounds3*)ap->type_data); APE();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            if (s == BRT_REJECT) C2VitaPerfCount(C2VPC_CULLED);
+#endif
             if (s == BRT_REJECT) {
                 return;
             }
             break;
         case BR_ACTOR_BOUNDS_CORRECT:
             APB(C2VP_A_ONSCREEN); s = BrOnScreenCheck((br_bounds3*)ap->type_data); APE();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            if (s == BRT_REJECT) C2VitaPerfCount(C2VPC_CULLED);
+#endif
             switch (s) {
             case BRT_ACCEPT:
                 for (a = ap->children; a != NULL; a = a->next) {
@@ -293,12 +383,18 @@ void C2_HOOK_STDCALL actorRender(br_actor* ap, br_model* model, br_material* mat
         switch (ap->type) {
         case BR_ACTOR_MODEL:
             APB(C2VP_A_ONSCREEN); s = BrOnScreenCheck(&this_model->bounds); APE();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            if (s == BRT_REJECT) C2VitaPerfCount(C2VPC_CULLED);
+#endif
             if (s != BRT_REJECT) {
                 BrDbModelRender(ap, this_model, this_material, this_render_data, style, s, 1);
             }
             break;
         case BR_ACTOR_BOUNDS:
             APB(C2VP_A_ONSCREEN); s = BrOnScreenCheck((br_bounds3*)ap->type_data); APE();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            if (s == BRT_REJECT) C2VitaPerfCount(C2VPC_CULLED);
+#endif
             if (s == BRT_REJECT) {
                 v1db.renderer->dispatch->_statePop(v1db.renderer, 0x2);
                 return;
@@ -306,10 +402,15 @@ void C2_HOOK_STDCALL actorRender(br_actor* ap, br_model* model, br_material* mat
             break;
         case BR_ACTOR_BOUNDS_CORRECT:
             APB(C2VP_A_ONSCREEN); s = BrOnScreenCheck((br_bounds3*)ap->type_data); APE();
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            if (s == BRT_REJECT) C2VitaPerfCount(C2VPC_CULLED);
+#endif
             if (s == BRT_ACCEPT) {
                 for (a = ap->children; a != NULL; a = a->next) {
                     actorRenderOnScreen(a, this_model, this_material, this_render_data, style, t);
                 }
+                v1db.renderer->dispatch->_statePop(v1db.renderer, 0x2);
+                return; /* the children are drawn: not a second time below */
             } else if (s == BRT_REJECT) {
                 v1db.renderer->dispatch->_statePop(v1db.renderer, 0x2);
                 return;
@@ -325,8 +426,21 @@ void C2_HOOK_STDCALL actorRender(br_actor* ap, br_model* model, br_material* mat
     }
 }
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+static void C2_HOOK_STDCALL actorRenderOnScreen_profile(br_actor*, br_model*, br_material*, void*, br_uint_8, br_uint_16);
+void C2_HOOK_STDCALL actorRenderOnScreen(br_actor* ap, br_model* model, br_material* material, void* render_data, br_uint_8 style, br_uint_16 t) {
+    C2VitaPerfCount(C2VPC_ACTORS);
+    APB(C2VP_G_ACTORS);
+    actorRenderOnScreen_profile(ap, model, material, render_data, style, t);
+    APE();
+}
+#define actorRenderOnScreen actorRenderOnScreen_profile
+#endif
 // FUNCTION: CARMA2_HW 0x00522510
 void C2_HOOK_STDCALL actorRenderOnScreen(br_actor* ap, br_model* model, br_material* material, void* render_data, br_uint_8 style, br_uint_16 t) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#undef actorRenderOnScreen
+#endif
     br_material* this_material;
     br_model* this_model;
     void* this_render_data;
@@ -338,9 +452,15 @@ void C2_HOOK_STDCALL actorRenderOnScreen(br_actor* ap, br_model* model, br_mater
     if (style == BR_RSTYLE_NONE) {
         return;
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (C2VitaOptEnabled(2) && vita_subtree_empty(ap)) {
+        C2VitaPerfCount(C2VPC_SUBTREES);
+        return;
+    }
+#endif
     this_material = ap->material != NULL ? ap->material : material;
     this_model = ap->model != NULL ? ap->model : model;
-    this_render_data = ap->render_data != NULL ? ap->render_data : model;
+    this_render_data = ap->render_data != NULL ? ap->render_data : render_data;
     if (ap->t.type == BR_TRANSFORM_IDENTITY) {
         if (ap->type == BR_ACTOR_MODEL) {
             BrDbModelRender(ap, this_model, this_material, this_render_data, style, BRT_ACCEPT, 1);
@@ -368,6 +488,9 @@ void C2_HOOK_STDCALL sceneRenderWorld(br_actor* world) {
     br_uint_8 style;
     br_actor* a;
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaInvalidateTraversal();
+#endif
     model = world->model != NULL ? world->model : v1db.default_model;
     material = world->material != NULL ? world->material : v1db.default_material;
     render_data = world->render_data != NULL ? world->render_data : v1db.default_render_data;
@@ -387,6 +510,9 @@ void C2_HOOK_STDCALL sceneRenderAdd(br_actor* tree) {
     br_uint_8 style;
     br_matrix34 m;
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaInvalidateTraversal();
+#endif
     material = NULL;
     model = NULL;
     render_data = NULL;
@@ -448,6 +574,10 @@ void C2_HOOK_CDECL BrDbSceneRenderBegin(br_actor* world, br_actor* camera) {
     br_token vtos_type;
     br_uint_32 dummy;
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJDeferredTake(C2MJ_HUD_SCENE_BEGIN);
+    C2VitaInvalidateTraversal();
+#endif
     vtos_type = CameraToScreenMatrix4(&vtos, camera);
     v1db.renderer->dispatch->_partSet(v1db.renderer, BRT_MATRIX, 0, BRT_VIEW_TO_SCREEN_M4_F, (uintptr_t)&vtos);
     v1db.renderer->dispatch->_partSet(v1db.renderer, BRT_MATRIX, 0, BRT_VIEW_TO_SCREEN_HINT_T, vtos_type);
@@ -511,6 +641,10 @@ void C2_HOOK_STDCALL SetViewport(br_pixelmap* buffer) {
 
 // FUNCTION: CARMA2_HW 0x00521e50
 void C2_HOOK_CDECL BrZbSceneRenderBegin(br_actor* world, br_actor* camera, br_pixelmap* colour_buffer, br_pixelmap* depth_buffer) {
+
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJDeferredTake(C2MJ_HUD_SCENE_BEGIN);
+#endif
 
     v1db.rendering = BR_ZB_RENDERING;
     v1db.render_root = world;
@@ -670,6 +804,10 @@ void C2_HOOK_CDECL BrZbSceneRender(br_actor* world, br_actor* camera, br_pixelma
 // FUNCTION: CARMA2_HW 0x005228e0
 void C2_HOOK_CDECL BrZsSceneRenderBegin(br_actor* world, br_actor* camera, br_pixelmap* colour_buffer) {
     br_camera* camera_data;
+
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJDeferredTake(C2MJ_HUD_SCENE_BEGIN);
+#endif
 
     v1db.rendering = BR_ZS_RENDERING;
     v1db.render_root = world;
@@ -839,6 +977,10 @@ br_primitive_cbfn* C2_HOOK_CDECL BrZsPrimitiveCallbackSet(br_primitive_cbfn* new
 // FUNCTION: CARMA2_HW 0x00522c80
 void C2_HOOK_CDECL BrZbsSceneRenderBegin(br_actor* world, br_actor* camera, br_pixelmap* colour_buffer, br_pixelmap* depth_buffer) {
     br_camera* camera_data;
+
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJDeferredTake(C2MJ_HUD_SCENE_BEGIN);
+#endif
 
     v1db.rendering = BR_ZB_RENDERING | BR_ZS_RENDERING;
     v1db.render_root = world;

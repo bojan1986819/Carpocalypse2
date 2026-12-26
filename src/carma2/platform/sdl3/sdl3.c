@@ -23,6 +23,10 @@
 #ifdef __vita__
 #include "vita_controls.h"
 #include "vita_video.h"
+#include "vita_modeljobs.h"
+#include "vita_helper.h"
+#include "vita_hudjob.h"
+#include <psp2/kernel/processmgr.h>
 extern int gInitialisation_finished;
 #endif
 
@@ -114,6 +118,7 @@ static int find_gamepad_index(SDL_JoystickID which) {
 void SDL3ServiceMessages(void) {
     SDL_Event event;
 #ifdef __vita__
+    C2VitaMJPowerPoll();
     {
         /* SDL's Vita event pump polls both touch panels and the motion/HID devices on every call
          * (~1 ms a frame); the game reads the pad through sceCtrl and uses none of those events,
@@ -130,6 +135,12 @@ void SDL3ServiceMessages(void) {
 
     carpocalypse2_DisplayRefresh();
     while (SDL_PollEvent(&event)) {
+#ifdef __vita__
+        /* MJ: no in-flight model/GL work across suspend, resume or termination. */
+        if (event.type == SDL_EVENT_WILL_ENTER_BACKGROUND || event.type == SDL_EVENT_DID_ENTER_BACKGROUND
+            || event.type == SDL_EVENT_WILL_ENTER_FOREGROUND || event.type == SDL_EVENT_DID_ENTER_FOREGROUND
+            || event.type == SDL_EVENT_TERMINATING) C2VitaMJSuspend();
+#endif
         if (event.type == SDL_EVENT_MOUSE_MOTION) {
             carpocalypse2_DisplayMouse(event.motion.x,event.motion.y,&gPD_mouse_position_x,&gPD_mouse_position_y);
         } else if (event.type == SDL_EVENT_QUIT) {
@@ -258,7 +269,30 @@ void PDBuildAppPath(char* pThe_path) {
     dr_dprintf("Application path '%s'", pThe_path);
 }
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+void C2VitaWaitRenderJobs(void) {
+    extern int gC2_deferred_hud;
+    extern void C2VitaFinishDeferredFrame(void);
+    if (C2VitaMJWorkerThread() || C2VitaHelperIsWorker()) return;
+    if (gC2_deferred_hud) C2VitaFinishDeferredFrame();
+    C2VitaMJBarrier();
+    C2VitaHUDTailJoined();
+    C2VitaHelperWaitAll();
+}
+#endif
 void PDFatalError(const char *pThe_str) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (C2VitaMJWorkerThread() || C2VitaHelperIsWorker()) {
+        extern void C2VitaLog(const char* format, ...);
+        extern void C2VitaCheckpoint(const char* where);
+        /* A worker cannot wait for itself; terminate the process before touching shared renderer state. */
+        C2VitaLog("FATAL ERROR on a worker thread: %s\n", pThe_str != NULL ? pThe_str : "NULL");
+        C2VitaCheckpoint("fatal error on a worker thread");
+        sceKernelExitProcess(700);
+        return;
+    }
+    C2VitaWaitRenderJobs();
+#endif
     dr_dprintf("FATAL ERROR: %s", pThe_str);
     if (pThe_str == NULL) {
         pThe_str = "NULL str1";
@@ -342,7 +376,18 @@ C2_NORETURN void PDShutdownSystem(void) {
         SDL_ShowWindow(g_SDL_Window);
         if (gIsFatalError) {
             dr_dprintf("Displaying fatal error...");
+#ifdef __vita__
+            /* SDL's message box needs SDL's own renderer: with vitaGL it writes to address 0. The log has the text. */
+            {
+                extern void C2VitaLog(const char* format, ...);
+                extern void C2VitaLogFlush(void);
+                C2VitaLog("FATAL ERROR: %s\n", gFatalErrorMessage);
+                C2VitaLogFlush();
+            }
+            if (0) {
+#else
             if (getenv("CARPOCALYPSE2_NO_DIALOG") == NULL) {
+#endif
                 SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Carmageddon Fatal error", gFatalErrorMessage, g_SDL_Window);
             }
         }
@@ -453,6 +498,14 @@ void PDScreenBufferSwap(int pRendering_area_only) {
     extern void carpocalypse2_PresentFrame(void);
     extern int carpocalypse2_UseGL(void);
     (void)pRendering_area_only;
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    {
+        /* a race frame whose HUD and present are still owed (graphics.c) goes out first */
+        extern int gC2_deferred_hud;
+        extern void C2VitaFinishDeferredFrame(void);
+        if (gC2_deferred_hud) C2VitaFinishDeferredFrame();
+    }
+#endif
     if (carpocalypse2_UseGL()) {
         /* glrend: composites the back FBO (+ CPU overlay), swaps and starts the next frame */
         SDL3ServiceMessages();
@@ -481,7 +534,39 @@ void PDInitTimer(void) {
     gPerformanceCounterInitialized = true;
 }
 
+#ifndef CARPOCALYPSE2_MATCHING
+/* Benchmark clock (C2_TEST_BENCH): the game's millisecond clock advances 1/60 s per rendered frame (C2VitaPerfFinish ->
+ * C2BenchAdvanceClock) instead of following real time, so every run simulates exactly the same game. A loop that
+ * waits on the clock without frames gets 1 ms per 256 reads. */
+static int g_bench_clock;
+static tU32 g_bench_time, g_bench_reads, g_bench_frames;
+void C2BenchClockStart(void) {
+    if (!g_bench_clock) {
+        g_bench_time = getenv("C2_TEST_DRIVE") != NULL ? 1000000u /* the same in every run: animations run on it */
+            : (tU32)(SDL_GetPerformanceCounter() / gPerformanceCounterFrequency_ms);
+        g_bench_frames = 0;
+        g_bench_clock = 1;
+    }
+}
+void C2BenchClockStop(void) { g_bench_clock = 0; }
+int C2BenchClockActive(void) { return g_bench_clock; }
+void C2BenchAdvanceClock(void) {
+    if (g_bench_clock) {
+        g_bench_time += (tU32)(((g_bench_frames + 1) * 50u) / 3u - (g_bench_frames * 50u) / 3u); /* 16/17/17 ms = 60 fps */
+        g_bench_frames++;
+        g_bench_reads = 0;
+    }
+}
+#endif
+
 tU32 PDGetTotalTime(void) {
+#ifndef CARPOCALYPSE2_MATCHING
+    if (g_bench_clock) {
+        /* only a long wait without a frame moves it: how often the clock is read must not matter */
+        if (++g_bench_reads > 100000u && (g_bench_reads & 255) == 0) g_bench_time++;
+        return g_bench_time;
+    }
+#endif
     if (gPerformanceCounterInitialized) {
         /* SDL3 perf counter is in nanoseconds; the game expects milliseconds */
         return (tU32) (SDL_GetPerformanceCounter() / gPerformanceCounterFrequency_ms);

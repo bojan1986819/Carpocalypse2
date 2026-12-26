@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 /*
  * port: FBO-backed back buffers for glrend.
  *
@@ -18,6 +21,9 @@
 #include <stdlib.h>
 #include <math.h>
 #include "brgl_display.h"
+#ifdef __vita__
+extern int C2VitaHUDRecording; /* vita_hudjob.h */
+#endif
 #if defined(__vita__) || defined(C2_FAST_OVERLAY)
 #include "overlay_scan.h"
 #if defined(__vita__) || defined(C2_FAST_OVERLAY)
@@ -37,6 +43,11 @@ static unsigned long long C2VitaGLTicksNS(void) { return 0; }
 static br_device_pixelmap* gl_overlay_clean_root;
 static unsigned char gl_overlay_rows[1024]; /* rows with content found by the last flush */
 static GLuint gl_overlay_draw_texture;
+#ifdef __vita__
+/* Worker-only context for an owned software-overlay snapshot. */
+static br_device_pixelmap *mj_overlay_current, *mj_overlay_identity;
+static int mj_overlay_vp[4];
+#endif
 /* Overlay textures used in rotation: updating a texture drawn within the last FRAME_PURGE_FREQ (4)
  * VitaGL frames makes VitaGL clone the whole 640x480 texture first (~7 ms even for a few rows), so the
  * ring must be longer than that window (one non-empty flush per frame in a race). */
@@ -48,8 +59,8 @@ static int gl_ring_index;
 #endif
 #if defined(__vita__)
 #include "../../../carma2/platform/sdl3/vita_perf.h"
-#define VPB(x) do { if (C2VitaPerfDetail) C2VitaPerfBegin(x); else C2VitaPhasePush(x); } while (0)
-#define VPE(x) do { if (C2VitaPerfDetail) C2VitaPerfEnd(x); else C2VitaPhasePop(); } while (0)
+#define VPB(x) do { if (!C2VitaMJIsWorker() && C2VitaPerfDetail) C2VitaPerfBegin(x); else C2VitaPhasePush(x); } while (0)
+#define VPE(x) do { if (!C2VitaMJIsWorker() && C2VitaPerfDetail) C2VitaPerfEnd(x); else C2VitaPhasePop(); } while (0)
 #else
 #define VPB(x) ((void)0)
 #define VPE(x) ((void)0)
@@ -139,6 +150,13 @@ int GLBackScale(const br_device_pixelmap* self) {
 void GLBackViewport(br_device_pixelmap* self, int* x, int* y, int* w, int* h) {
     br_device_pixelmap* root = root_of(self);
     int s = GLBackScale(root);
+#ifdef __vita__
+    if (C2VitaMJIsWorker() && self == mj_overlay_current) {
+        *x = mj_overlay_vp[0]; *y = mj_overlay_vp[1];
+        *w = mj_overlay_vp[2]; *h = mj_overlay_vp[3];
+        return;
+    }
+#endif
     *x = self->pm_base_x * s;
     /* Keep the renderer's existing base_y==0 convention for cropped views. */
     *y = self->pm_base_y == 0 ? 0 :
@@ -149,6 +167,10 @@ void GLBackViewport(br_device_pixelmap* self, int* x, int* y, int* w, int* h) {
 }
 
 void GLBackDrawTexture(br_device_pixelmap* screen, GLuint tex, int vx, int vy, int vw, int vh, int flip, int discard_purple) {
+#ifdef __vita__
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct pixelmap/overlay GL */
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
     HVIDEO hVideo = &screen->asFront.video;
 
     glViewport(vx, vy, vw, vh);
@@ -171,6 +193,10 @@ void GLBackDrawTexture(br_device_pixelmap* screen, GLuint tex, int vx, int vy, i
 
 /* The overlay draw (no flip, key discarded), limited to a scissor rectangle in FBO pixels. */
 void GLBackDrawTextureScissored(br_device_pixelmap* screen, GLuint tex, int vx, int vy, int vw, int vh, int sx, int sy, int sw, int sh) {
+#ifdef __vita__
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct pixelmap/overlay GL */
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
     HVIDEO hVideo = &screen->asFront.video;
 
     glViewport(vx, vy, vw, vh);
@@ -215,6 +241,14 @@ static void benchmark_overlay_check(const br_uint_16* pixels, int count) {
 #endif
 
 void GLBackEnsureOverlay(br_device_pixelmap* root) {
+#ifdef __vita__
+    /* a recorded HUD (vita_hudjob.h) writes to the main-memory overlay; the upload is in its scene */
+    if ((C2VitaModelJobsEnabled == 3 || C2VitaHUDRecording) && root->asBack.lockedPixels != NULL) return;
+#endif
+#ifdef __vita__
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct pixelmap/overlay GL */
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
     br_uint_16* px;
     int n;
 #ifndef __vita__
@@ -249,6 +283,10 @@ void GLBackEnsureOverlay(br_device_pixelmap* root) {
 }
 
 void GLBackBindTarget(br_device_pixelmap* self) {
+#ifdef __vita__
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct pixelmap/overlay GL */
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
     glBindFramebuffer(GL_FRAMEBUFFER, root_of(self)->asBack.glFbo);
 }
 
@@ -256,7 +294,11 @@ void GLBackBindTarget(br_device_pixelmap* self) {
 /* Selects the next ring texture as gl_overlay_draw_texture; returns its row map. */
 static unsigned char* overlay_ring_next(br_device_pixelmap* root) {
     int w = root->pm_width, h = root->pm_height;
-    if (h > 1024 || gl_ring_root != root) {
+    br_device_pixelmap* identity = root;
+#ifdef __vita__
+    if (C2VitaMJIsWorker() && mj_overlay_identity) identity = mj_overlay_identity;
+#endif
+    if (h > 1024 || gl_ring_root != identity) {
         int r;
         for (r = 0; r < GL_OVERLAY_RING; ++r) {
             if (gl_ring[r] == 0) {
@@ -270,7 +312,7 @@ static unsigned char* overlay_ring_next(br_device_pixelmap* root) {
             }
             memset(gl_ring_rows[r], 1, sizeof(gl_ring_rows[r])); /* unknown texture contents: refresh all */
         }
-        gl_ring_root = root;
+        gl_ring_root = identity;
     }
     gl_ring_index = (gl_ring_index + 1) % GL_OVERLAY_RING;
     gl_overlay_draw_texture = gl_ring[gl_ring_index];
@@ -307,12 +349,18 @@ static int flush_overlay_rect(br_device_pixelmap* root) {
     }
     w = x1 - x0;
     start = C2VitaGLTicksNS();
+#ifdef __vita__
+    C2VitaPhasePush(C2VP_OVL_SCAN);
+#endif
     for (y = y0; y < y1; ++y) {
         if (!GLOverlayAllKey(px + (size_t)y * W + x0, (size_t)w, OVERLAY_KEY)) {
             if (top < 0) top = y;
             bottom = y + 1;
         }
     }
+#ifdef __vita__
+    C2VitaPhasePop();
+#endif
     C2VitaGLRecordOverlayCheck(top < 0, C2VitaGLTicksNS() - start);
     {
         static unsigned rect_flushes;
@@ -364,6 +412,9 @@ static int flush_overlay_rect(br_device_pixelmap* root) {
         staging = grown;
         staging_pixels = (size_t)w * uh;
     }
+#ifdef __vita__
+    C2VitaPhasePush(C2VP_OVL_UPLOAD);
+#endif
     for (y = uy0; y < uy1; ++y) {
         memcpy(staging + (size_t)(y - uy0) * w, px + (size_t)y * W + x0, (size_t)w * sizeof(br_uint_16));
     }
@@ -375,7 +426,13 @@ static int flush_overlay_rect(br_device_pixelmap* root) {
     glTexSubImage2D(GL_TEXTURE_2D, 0, x0, uy0, w, uh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, staging);
     glBindTexture(GL_TEXTURE_2D, 0);
     C2VitaGLRecordOverlayRows(uh);
+#ifdef __vita__
+    C2VitaPhasePop();
+#endif
 
+#ifdef __vita__
+    C2VitaPhasePush(C2VP_OVL_COMPOSITE);
+#endif
     glBindFramebuffer(GL_FRAMEBUFFER, root->asBack.glFbo);
     {
         /* The full overlay quad covers the viewport; with nearest sampling, fragment column fx shows
@@ -392,6 +449,9 @@ static int flush_overlay_rect(br_device_pixelmap* root) {
         }
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+#ifdef __vita__
+    C2VitaPhasePop();
+#endif
     for (y = uy0; y < uy1; ++y) {
         GLOverlayFillKey(px + (size_t)y * W + x0, (size_t)w, OVERLAY_KEY);
     }
@@ -402,7 +462,76 @@ static int flush_overlay_rect(br_device_pixelmap* root) {
 
 #if defined(__vita__)
 static void GLBackFlushOverlay_timed(br_device_pixelmap* self);
+typedef struct {
+    br_device_pixelmap root;
+    br_device_pixelmap* identity;
+    int vp[4];
+    size_t bytes;
+    unsigned hash;
+    /* Owned pixel bytes follow this header, freed only by the consumer. */
+} mj_overlay;
+static unsigned overlay_hash(const void* pixels, size_t bytes) {
+    const unsigned char* p = pixels;
+    unsigned h = 2166136261u;
+    while (bytes--) h = (h ^ *p++) * 16777619u;
+    return h;
+}
+static void mj_overlay_execute(const void* payload) {
+    mj_overlay* job = *(mj_overlay* const*)payload;
+    if (C2VitaMJCheck()) {
+        unsigned actual = overlay_hash(job + 1, job->bytes);
+        if (actual != job->hash) C2VitaMJMismatch("overlay", job->hash, actual);
+    }
+    mj_overlay_current = &job->root;
+    mj_overlay_identity = job->identity;
+    memcpy(mj_overlay_vp, job->vp, sizeof(mj_overlay_vp));
+    GLBackFlushOverlay_timed(&job->root);
+    mj_overlay_current = mj_overlay_identity = NULL;
+    free(job);
+}
+/* The CPU buffer remains mapped on main. Copy before clearing it; the worker
+ * never reads/writes that live buffer, including during next-frame simulation.
+ * Allocation failure uses the counted synchronous path, preserving the pixels. */
+static int mj_overlay_submit(br_device_pixelmap* self) {
+    br_device_pixelmap* root = root_of(self);
+    mj_overlay* job;
+    size_t bytes;
+    extern unsigned C2VitaPerfActiveMask(void);
+    unsigned scopes = C2VitaPerfActiveMask();
+    if (root->use_type != BRT_OFFSCREEN || !root->asBack.lockedPixels) return 1;
+    if (root == gl_overlay_clean_root) return 1;
+    if (!root->asBack.possiblyDirty && scopes && !(scopes & (1u << C2VP_PRESENT))) return 1;
+    bytes = (size_t)root->pm_width * root->pm_height * sizeof(br_uint_16);
+    if (GLOverlayAllKey(root->asBack.lockedPixels, bytes / 2, OVERLAY_KEY)) {
+        clear_dirty(root);
+        return 1;
+    }
+    job = malloc(sizeof(*job) + bytes);
+    if (!job) return 0;
+    job->root = *root;
+    job->root.root = NULL;
+    job->identity = root;
+    job->bytes = bytes;
+    memcpy(job + 1, root->asBack.lockedPixels, bytes);
+    job->root.asBack.lockedPixels = job + 1;
+    /* Full scan of the private snapshot also handles untracked mapped writes. */
+    job->root.asBack.possiblyDirty = 1;
+    job->root.asBack.dirtyAll = 1;
+    GLBackViewport(root, &job->vp[0], &job->vp[1], &job->vp[2], &job->vp[3]);
+    job->hash = C2VitaMJCheck() ? overlay_hash(job + 1, bytes) : 0;
+    if (!C2VitaMJClosure(mj_overlay_execute, &job, sizeof(job))) { free(job); return 0; }
+    GLOverlayFillKey(root->asBack.lockedPixels, bytes / 2, OVERLAY_KEY);
+    clear_dirty(root);
+    return 1;
+}
 void GLBackFlushOverlay(br_device_pixelmap* self) {
+#ifdef __vita__
+    if (C2VitaMJPipeline()) {
+        if (mj_overlay_submit(self)) return;
+        C2VitaMJBarrierSite(C2MJ_OVERLAY);
+    } else C2VitaMJBarrierSite(C2VitaModelJobsEnabled == 4 ? C2MJ_OVERLAY_UPLOAD : C2MJ_PIXELMAP);
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
     VPB(C2VP_G_OVERLAY);
     GLBackFlushOverlay_timed(self);
     VPE(C2VP_G_OVERLAY);
@@ -410,6 +539,10 @@ void GLBackFlushOverlay(br_device_pixelmap* self) {
 static void GLBackFlushOverlay_timed(br_device_pixelmap* self) {
 #else
 void GLBackFlushOverlay(br_device_pixelmap* self) {
+#ifdef __vita__
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct pixelmap/overlay GL */
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
 #endif
     br_device_pixelmap* root = root_of(self);
     int n;
@@ -423,7 +556,11 @@ void GLBackFlushOverlay(br_device_pixelmap* self) {
         return;
 #if C2_OVERLAY_FAST
     C2VitaGLRecordOverlayScope();
-    if (root == gl_overlay_clean_root)
+    if (
+#ifdef __vita__
+        !C2VitaMJIsWorker() &&
+#endif
+        root == gl_overlay_clean_root)
         return; /* caller proved the buffer is still all key since the previous flush */
 #endif
 #ifdef __vita__
@@ -440,20 +577,20 @@ void GLBackFlushOverlay(br_device_pixelmap* self) {
             return;
         }
         /* The present flush is the safety net for writes through a kept pixel pointer, which a race
-         * practically never makes: unflagged, it rescans every 8th frame only. */
+         * practically never makes: unflagged, it rescans every 32nd frame only. */
         if (!root->asBack.possiblyDirty && (scopes & (1u << C2VP_PRESENT)) && C2VitaABFeature("presentskip", 1)) {
             static unsigned present_flushes;
-            if ((++present_flushes & 7) != 0) {
+            if ((++present_flushes & 31) != 0) {
                 return;
             }
         }
         /* Writes known to lie in a rectangle: flush just that, in race frames (scopes != 0; verified
-         * there with C2_TEST_OVLCHECK; menus write text through the mapped pointer). Every 8th present
+         * there with C2_TEST_OVLCHECK; menus write text through the mapped pointer). Every 32nd present
          * flush still scans the whole buffer (the safety net for writes through a kept pixel pointer). */
         if (root->asBack.possiblyDirty && !root->asBack.dirtyAll && root->asBack.dirtyX0 < root->asBack.dirtyX1
                 && scopes != 0 && C2VitaABFeature("ovlrect", 1)) {
             static unsigned present_rect_flushes;
-            if (!(scopes & (1u << C2VP_PRESENT)) || (++present_rect_flushes & 7) != 0) {
+            if (!(scopes & (1u << C2VP_PRESENT)) || (++present_rect_flushes & 31) != 0) {
                 if (flush_overlay_rect(root)) {
                     return;
                 }
@@ -471,6 +608,9 @@ void GLBackFlushOverlay(br_device_pixelmap* self) {
     px = root->asBack.lockedPixels;
     unsigned long long check_start = C2VitaGLTicksNS();
     int empty = 1;
+#ifdef __vita__
+    C2VitaPhasePush(C2VP_OVL_SCAN);
+#endif
     {
         int w = root->pm_width, h = root->pm_height, y;
         for (y = 0; y < h && y < 1024; ++y) {
@@ -480,6 +620,9 @@ void GLBackFlushOverlay(br_device_pixelmap* self) {
         if (h > 1024 && !GLOverlayAllKey(px + (size_t)1024 * w, (size_t)(h - 1024) * w, OVERLAY_KEY))
             empty = 0;
     }
+#ifdef __vita__
+    C2VitaPhasePop();
+#endif
     C2VitaGLRecordOverlayCheck(empty, C2VitaGLTicksNS() - check_start);
 #ifdef __vita__
     {
@@ -531,6 +674,9 @@ void GLBackFlushOverlay(br_device_pixelmap* self) {
 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
 #endif
+#ifdef __vita__
+    C2VitaPhasePush(C2VP_OVL_UPLOAD);
+#endif
 #if C2_OVERLAY_FAST
     {
         /* Upload only rows that hold content now or held content in this texture after its previous
@@ -563,6 +709,10 @@ void GLBackFlushOverlay(br_device_pixelmap* self) {
 #endif
     glBindTexture(GL_TEXTURE_2D, 0);
 
+#ifdef __vita__
+    C2VitaPhasePop();
+    C2VitaPhasePush(C2VP_OVL_COMPOSITE);
+#endif
     glBindFramebuffer(GL_FRAMEBUFFER, root->asBack.glFbo);
     {
         int x,y,w,h;
@@ -574,6 +724,9 @@ void GLBackFlushOverlay(br_device_pixelmap* self) {
 #endif
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+#ifdef __vita__
+    C2VitaPhasePop();
+#endif
 
     n = root->pm_width * root->pm_height;
     px = root->asBack.lockedPixels;
@@ -608,7 +761,49 @@ static void rect_to_fbo(br_device_pixelmap* self, br_device_pixelmap* root, cons
         C2GLScaleUIRect(root->pm_width * s, root->pm_height * s,&out[0],&out[1],&out[2],&out[3]);
 }
 
+#ifdef __vita__
+typedef struct { unsigned fbo; int rect[4], depth; float colour[4]; } mj_fill;
+static void mj_fill_execute(const void* payload) {
+    const mj_fill* job = payload;
+    glBindFramebuffer(GL_FRAMEBUFFER, job->fbo);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(job->rect[0], job->rect[1], job->rect[2], job->rect[3]);
+    if (job->depth) {
+        glDepthMask(GL_TRUE); glClearDepth(1.0); glClear(GL_DEPTH_BUFFER_BIT);
+    } else {
+        glClearColor(job->colour[0], job->colour[1], job->colour[2], 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+static int mj_fill_submit(br_device_pixelmap* self, br_rectangle* rect, br_uint_32 colour) {
+    mj_fill job;
+    br_rectangle r;
+    if (PixelmapRectangleClip(&r, rect, (br_pixelmap*)self) == BR_CLIP_REJECT) return 1;
+    GLBackFlushOverlay(self);
+    memset(&job, 0, sizeof(job));
+    job.fbo = root_of(self)->asBack.glFbo;
+    rect_to_fbo(self, root_of(self), &r, job.rect);
+    job.depth = self->use_type == BRT_DEPTH;
+    if (self->pm_type == BR_PMT_RGB_565) {
+        job.colour[0] = ((colour >> 11) & 31) / 31.f;
+        job.colour[1] = ((colour >> 5) & 63) / 63.f;
+        job.colour[2] = (colour & 31) / 31.f;
+    } else {
+        job.colour[0] = BR_RED(colour) / 255.f;
+        job.colour[1] = BR_GRN(colour) / 255.f;
+        job.colour[2] = BR_BLU(colour) / 255.f;
+    }
+    return C2VitaMJClosure(mj_fill_execute, &job, sizeof(job));
+}
+#endif
 br_error GLBackRectangleFill(br_device_pixelmap* self, br_rectangle* rect, br_uint_32 colour) {
+#ifdef __vita__
+    if (C2VitaMJPipeline() && mj_fill_submit(self, rect, colour)) return BRE_OK;
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct pixelmap/overlay GL */
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
     br_device_pixelmap* root = root_of(self);
     br_rectangle r;
     GLint fr[4];
@@ -699,6 +894,9 @@ static void draw_wide_backdrop(br_device_pixelmap* root, br_device_pixelmap* src
 
 /* Memory pixelmap -> device: written into the CPU overlay. */
 br_error GLBackRectangleCopyTo(br_device_pixelmap* self, br_point* p, br_device_pixelmap* src, br_rectangle* sr) {
+#ifdef __vita__
+    if (C2VitaModelJobsEnabled != 3 && !C2VitaHUDRecording) C2VitaMJBarrierSite(C2MJ_PIXELMAP);
+#endif
     br_device_pixelmap* root = root_of(self);
     br_rectangle r;
     br_point dp;
@@ -717,6 +915,10 @@ br_error GLBackRectangleCopyTo(br_device_pixelmap* self, br_point* p, br_device_
     if (gGLWideBackdrop && !gGLWorldRendering && gGLPresentationAspect > 4.f / 3.f + .01f && self == root
             && root->screen != NULL && src->pm_type == BR_PMT_RGB_565 && dp.x == 0 && dp.y == 0
             && r.x == 0 && r.y == 0 && r.w == root->pm_width && r.h == root->pm_height) {
+#ifdef __vita__
+        C2VitaMJBarrierSite(C2MJ_OVERLAY);
+        if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
         draw_wide_backdrop(root, src);
         return BRE_OK;
     }
@@ -764,6 +966,10 @@ br_error GLBackRectangleCopyTo(br_device_pixelmap* self, br_point* p, br_device_
 
 /* Device -> device copy between back buffers. */
 br_error GLBackRectangleCopy(br_device_pixelmap* self, br_point* p, br_device_pixelmap* src, br_rectangle* sr) {
+#ifdef __vita__
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct pixelmap/overlay GL */
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
     br_device_pixelmap* droot = root_of(self);
     br_device_pixelmap* sroot = root_of(src);
     br_rectangle r;

@@ -196,7 +196,12 @@ struct br_device_clut* DeviceClutGLAllocate(br_device* dev, char* identifier);
 
 
 
+#ifdef __vita__
+extern int C2VitaGLCheck; /* C2_TEST_GLCHECK */
+#define GL_CHECK_ERROR() do { if (C2VitaGLCheck) GL_AssertOrWarnIfError(__FILE__,__LINE__); } while (0);
+#else
 #define GL_CHECK_ERROR() GL_AssertOrWarnIfError(__FILE__,__LINE__);
+#endif
 
 #ifdef __cplusplus
 };

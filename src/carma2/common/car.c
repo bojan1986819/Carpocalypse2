@@ -9,7 +9,7 @@
 #include "controls.h"
 #include "crush.h"
 
-extern int gUnknown_006b9c60[100];
+extern tSmashable_item_spec* gSmashable_track_indexable_triggers[100];
 #include "depth.h"
 #include "displays.h"
 #include "drone.h"
@@ -518,7 +518,7 @@ const double gSwing_slow_max_degrees = 10.0;
 
 // GLOBAL: CARMA2_HW 0x0058f6b0
 const float gCar_simplification_factor[2][5] = {
-    { 20.0f, 3.0f, 1.5f, 0.75f, 0.0f },
+    { 50.0f, 3.0f, 1.5f, 0.75f, 0.0f },
     { 50.0f, 5.0f, 2.5f, 1.50f, 0.0f }
 };
 
@@ -748,6 +748,7 @@ int C2_HOOK_FASTCALL CollideCamera2(br_vector3* car_pos, br_vector3* cam_pos, br
                     DrMatrix34ApplyLPInverse(&p1, car_pos, &non_car->collision_info->actor->t.t.mat);
                     DrMatrix34ApplyLPInverse(&p2, &car_coll_pos, &non_car->collision_info->actor->t.t.mat);
                     if (ShapeRayCast(&p1, &p2, non_car->collision_info->shape, &new_cam_pos, &factor, &temp_normal) && factor < ts) {
+                        ts = factor;
                         BrVector3Copy(&nor, &temp_normal);
                         actor = NULL;
                         BrMatrix34ApplyP(&tv, &new_cam_pos, &non_car->collision_info->actor->t.t.mat);
@@ -773,7 +774,7 @@ int C2_HOOK_FASTCALL CollideCamera2(br_vector3* car_pos, br_vector3* cam_pos, br
             break;
         }
         BrVector3Copy(&nor_mod, &nor);
-        nor_mod.v[1] += nor.v[1] >= 0.7f ? 3.f : -3.f;
+        nor_mod.v[1] += nor.v[1] >= -0.7f ? 3.f : -3.f;
         nor_factor = fabsf(nor.v[1]) * delta_hither / BrVector3Length(&nor_mod);
         BrVector3Scale(&tv, &nor_mod, nor_factor);
         BrVector3Accumulate(cam_pos, &tv);
@@ -904,6 +905,7 @@ int C2_HOOK_FASTCALL CollideCamera2(br_vector3* car_pos, br_vector3* cam_pos, br
             d = BrVector3Dot(&face_list[index_min_dots[0]].normal, &face_list[index_min_dots[1]].normal);
             if (d > .95f && count_min_dots >= 3) {
                 o_i = 2;
+                count_min_dots = 2;
                 d = BrVector3Dot(&face_list[index_min_dots[0]].normal, &face_list[index_min_dots[2]].normal);
             }
             if (d <= .95f) {
@@ -917,7 +919,7 @@ int C2_HOOK_FASTCALL CollideCamera2(br_vector3* car_pos, br_vector3* cam_pos, br
                     a = BrVector3Dot(&face_list[index_min_dots[0]].normal, &face_list[index_min_dots[o_i]].normal);
                     BrVector3Scale(&tv, &face_list[index_min_dots[0]].normal, a);
                     BrVector3Sub(&face_list[index_min_dots[o_i]].normal, &face_list[index_min_dots[o_i]].normal, &tv);
-                    BrVector3Scale(&tv, &face_list[index_min_dots[0]].normal, hither - d);
+                    BrVector3Scale(&tv, &face_list[index_min_dots[o_i]].normal, hither - d);
                     BrVector3Accumulate(cam_pos, &tv);
                 }
             }
@@ -942,37 +944,40 @@ int C2_HOOK_FASTCALL CollideCamera2(br_vector3* car_pos, br_vector3* cam_pos, br
                 }
             }
         }
-        if (collision_info != NULL && gAction_replay_camera_mode != kActionReplayCameraMode_Manual) {
+    }
+    if (collision_info != NULL && gAction_replay_camera_mode != kActionReplayCameraMode_Manual) {
 #ifndef CARPOCALYPSE2_MATCHING
-            /* port: each pass snaps the camera onto the car shape and steps it out by exactly one
-             * hither distance, so the next ray ends on the surface at t == 1. With x87 precision the
-             * original sees t > 1 and stops; with SSE single precision it can stay a hit forever. */
-            int guard = 0;
-            for (; guard < 16; guard++) {
+        /* port: each pass snaps the camera onto the car shape and steps it out by exactly one
+         * hither distance, so the next ray ends on the surface at t == 1. With x87 precision the
+         * original sees t > 1 and stops; with SSE single precision it can stay a hit forever. */
+        int guard = 0;
+        for (; guard < 16; guard++) {
 #else
-            for (;;) {
+        for (;;) {
 #endif
-                br_vector3 p1;
-                br_vector3 p2;
-                br_vector3 new_cam_pos;
-                br_vector3 temp_normal;
-                br_vector3 pos_screen;
-                int num_collisions;
+            br_vector3 p1;
+            br_vector3 p2;
+            br_vector3 new_cam_pos;
+            br_vector3 temp_normal;
+            br_vector3 pos_screen;
+            int num_collisions;
 
-                BrVector3Sub(&delta, cam_pos, car_pos);
-                BrVector3Normalise(&delta, &delta);
-                BrVector3Scale(&delta, &delta, hither);
-                BrVector3Sub(&pos_screen, cam_pos, &delta);
-                DrMatrix34ApplyLPInverse(&p1, cam_pos, &collision_info->actor->t.t.mat);
-                DrMatrix34ApplyLPInverse(&p2, &pos_screen, &collision_info->actor->t.t.mat);
-                num_collisions = ShapeRayCast(&p1, &p2, collision_info->shape, &new_cam_pos, &ts, &temp_normal);
-                if (num_collisions == 0) {
-                    break;
-                }
-                if (num_collisions > 0) {
-                    BrMatrix34ApplyP(cam_pos, &new_cam_pos, &collision_info->actor->t.t.mat);
-                }
-                BrVector3Accumulate(cam_pos, &delta);
+            BrVector3Sub(&delta, cam_pos, car_pos);
+            BrVector3Normalise(&delta, &delta);
+            BrVector3Scale(&delta, &delta, hither);
+            BrVector3Sub(&pos_screen, cam_pos, &delta);
+            DrMatrix34ApplyLPInverse(&p1, cam_pos, &collision_info->actor->t.t.mat);
+            DrMatrix34ApplyLPInverse(&p2, &pos_screen, &collision_info->actor->t.t.mat);
+            num_collisions = ShapeRayCast(&p1, &p2, collision_info->shape, &new_cam_pos, &ts, &temp_normal);
+            if (num_collisions == 0) {
+                break;
+            }
+            if (num_collisions > 0) {
+                BrMatrix34ApplyP(cam_pos, &new_cam_pos, &collision_info->actor->t.t.mat);
+            }
+            BrVector3Accumulate(cam_pos, &delta);
+            if (num_collisions > 0) {
+                break;
             }
         }
     }
@@ -1144,8 +1149,10 @@ apply_fly_delta:
         ActorFindFace(&position, &ray_direction, gTrack_actor, &normal2, &ray_distance2, &material2, NULL);
         if (ray_distance2 <= gOne) {
             BrVector3SetFloat(&ray_direction, 0.0f, -0.501f, 0.0f);
+            position.v[1] -= gFlyCarAccelerationRate2;
             i = 0;
             do {
+                position.v[1] += 0.5f;
                 ActorFindFace(&position, &ray_direction, gTrack_actor, &normal2, &ray_distance2, &material, NULL);
                 if (ray_distance2 <= gOne) {
                     break;
@@ -1156,6 +1163,7 @@ apply_fly_delta:
         }
         if (ray_distance2 < ray_distance) {
             ray_distance = -ray_distance2;
+            BrVector3Copy(&normal, &normal2);
         }
         if (fabsf(ray_distance) <= gOne) {
             br_scalar dot;
@@ -1163,14 +1171,14 @@ apply_fly_delta:
             mat->m[3][1] -= ray_distance * gFlyCarAccelerationRate2;
             dot = mat->m[2][0] * normal.v[0] + mat->m[2][2] * normal.v[2];
             dot = dot + mat->m[2][1] * normal.v[1];
-            BrMatrix34PreRotateX(mat, (br_angle)(int)(atan(dot) * gFlyCarRadiansToAngle));
+            BrMatrix34PreRotateX(mat, (br_angle)(int)(asin(dot) * gFlyCarRadiansToAngle));
             dot = mat->m[0][0] * normal.v[0] + mat->m[0][1] * normal.v[1];
             dot = dot + mat->m[0][2] * normal.v[2];
-            BrMatrix34PreRotateZ(mat, (br_angle)(int)(atan(dot) * gFlyCarRadiansToAngleNeg));
+            BrMatrix34PreRotateZ(mat, (br_angle)(int)(asin(dot) * gFlyCarRadiansToAngleNeg));
         }
     } else if ((*(tU32*)&gProgram_state.current_car.keys & 0x800000) != 0) {
-        BrMatrix34PreRotateX(mat, (br_angle)(int)(atan(mat->m[2][1]) * gFlyCarRadiansToAngle));
-        BrMatrix34PreRotateZ(mat, (br_angle)(int)(atan(mat->m[0][1]) * gFlyCarRadiansToAngleNeg));
+        BrMatrix34PreRotateX(mat, (br_angle)(int)(asin(mat->m[2][1]) * gFlyCarRadiansToAngle));
+        BrMatrix34PreRotateZ(mat, (br_angle)(int)(asin(mat->m[0][1]) * gFlyCarRadiansToAngleNeg));
     }
 
     c->direction.v[0] = -mat->m[2][0];
@@ -1364,7 +1372,7 @@ void C2_HOOK_FASTCALL PangToCamera(br_vector3* pPos, br_matrix34* pMat)
 
     pMat->m[0][0] = -nz;
     pMat->m[0][1] = 0.0f;
-    pMat->m[0][2] = -nx;
+    pMat->m[0][2] = nx;
     pMat->m[1][0] = 0.0f;
     pMat->m[1][1] = 1.0f;
     pMat->m[1][2] = 0.0f;
@@ -1373,10 +1381,10 @@ void C2_HOOK_FASTCALL PangToCamera(br_vector3* pPos, br_matrix34* pMat)
     pMat->m[2][2] = -nz;
 
     pitch = BR_ATAN2(pMat->m[3][1] - pPos->v[1],
-        sqrt((pMat->m[3][0] - pPos->v[2]) * (pMat->m[3][0] - pPos->v[2]) +
-             (pMat->m[3][2] - pPos->v[0]) * (pMat->m[3][2] - pPos->v[0])));
+        sqrt((pMat->m[3][0] - pPos->v[0]) * (pMat->m[3][0] - pPos->v[0]) +
+             (pMat->m[3][2] - pPos->v[2]) * (pMat->m[3][2] - pPos->v[2])));
 
-    BrMatrix34PostRotateY(pMat, (br_angle)(camera->field_of_view / 5) - pitch);
+    BrMatrix34PreRotateX(pMat, (br_angle)(camera->field_of_view / 5) - pitch);
 }
 
 // FUNCTION: CARMA2_HW 0x0040f790
@@ -1451,10 +1459,9 @@ int C2_HOOK_FASTCALL IncidentCam(tCar_spec* c, tU32 pTime) {
                         gCamera_incident_mode = 3;
                     } else {
                         if (gCamera_incident_mode == 2) {
-                            ScanCarsPositions(c, &c->pos, 100000.f, -1, abs(time2), &scan_pos, &time_returned);
+                            ScanCarsPositions(c, &c->pos, 100000.f, -1, abs(gIncident_time), &scan_pos, &time_returned);
                             if (time_returned != 0 && Vector3DistanceSquared(&scan_pos, &c->pos) <= 102.91955471539592) {
                                 BrVector3Sub(&tv, &scan_pos, (br_vector3*)gIncident_car_data);
-                                tv.v[1] = scan_pos.v[1] + 2.f - ((br_vector3*)gIncident_car_data)->v[1];
                                 BrVector3Normalise(&tv, &tv);
                                 BrVector3Scale(&tv, &tv, 2.f);
                                 BrVector3Set(&vertical, 0.f, 1.f, 0.f);
@@ -1483,6 +1490,9 @@ int C2_HOOK_FASTCALL IncidentCam(tCar_spec* c, tU32 pTime) {
         }
     } else {
         gCamera_incident_flag = 1;
+    }
+    if (gCamera_incident_mode == 3) {
+        return 0;
     }
     switch (gCamera_incident_mode) {
         case 0:
@@ -1808,7 +1818,7 @@ void C2_HOOK_FASTCALL ControlOurCar(tU32 pTime_difference) {
             if (car->number_of_wheels_on_ground <= 2
                     && BrVector3LengthSquared(&car->collision_info->v) < .04
                     && car->oldd[0] == car->susp_height[0]
-                    && car->oldd[1] == car->susp_height[1]
+                    && car->oldd[1] == car->susp_height[0]
                     && (car->frame_collision_flag || car->collision_info->disable_move_rotate)) {
 
                 tmp.v[0] = -car->collision_info->transform_matrix.m[1][2];
@@ -1941,6 +1951,7 @@ void C2_HOOK_FASTCALL SetInitialPosition(tRace_info* pThe_race, int pCar_index, 
                 BrVector3Copy(&car_actor->t.t.translate.t, &pThe_race->net_starts[i].pos);
                 initial_yaw = BrDegreeToAngle(pThe_race->net_starts[i].yaw);
                 place_on_grid = 0;
+                break;
             }
             i++;
             if (i == pThe_race->count_network_start_points) {
@@ -2254,6 +2265,32 @@ void C2PortCameraRaceEnd(void) {
     C2PortCamZoom[i].zoom = gCamera_zoom;
     dr_dprintf("CARSIZE camera zoom %.3f remembered for '%s' (length %.3f)", gCamera_zoom, C2PortCamCar, length);
     C2PortCamZoomSave();
+}
+
+/* port: also remember the zoom once it has changed and then stayed unchanged for 2 s, so a quit from the middle of a
+ * race (or a killed process) does not lose it; called every frame of a race (mainloop.c) */
+void C2PortCameraTick(void) {
+    static float last_zoom = -1.f;
+    static tU32 changed_at;
+    static int dirty;
+
+    if (C2PortCamCar[0] == '\0') {
+        return;
+    }
+    if (last_zoom < 0.f) {
+        last_zoom = gCamera_zoom;
+    }
+    if (gCamera_zoom != last_zoom) {
+        last_zoom = gCamera_zoom;
+        changed_at = PDGetTotalTime();
+        dirty = 1;
+    } else if (dirty && PDGetTotalTime() - changed_at >= 2000) {
+        dirty = 0;
+        C2PortCameraRaceEnd();
+    } else if (dirty && (gAbandon_game || gHost_abandon_game)) {
+        dirty = 0;
+        C2PortCameraRaceEnd();
+    }
 }
 
 static void C2PortCarSizeCamera(void) {
@@ -2663,30 +2700,29 @@ void C2_HOOK_FASTCALL MungeCarGraphics(tU32 pFrame_period) {
                         if (gQuite_wild_end == 0) {
                             gQuite_wild_end = the_time;
                         }
-                        if (gQuite_wild_start == 0
-                                || the_time - gLast_cunning_stunt <= 10000) {
-                            gWild_start = 0;
-                        } else if (gQuite_wild_end - gQuite_wild_start >= 2000
+                        if (gQuite_wild_start != 0
+                                && the_time - gLast_cunning_stunt > 10000
+                                && gQuite_wild_end - gQuite_wild_start >= 2000
                                 && gQuite_wild_start <= gWoz_upside_down_at_all
-                                && gWoz_upside_down_at_all <= gQuite_wild_end) {
-
-                            if (gOn_me_wheels_start != 0) {
-                                if (the_time - gOn_me_wheels_start > 500
-                                        && !(the_car->collision_info->last_special_volume != NULL && the_car->collision_info->last_special_volume->gravity_multiplier != 1.f)) {
-                                    DoFancyHeadup(18);
-                                    EarnCredits(gCunning_stunt_bonus[gProgram_state.skill_level]);
-                                    gLast_cunning_stunt = PDGetTotalTime();
-                                    gQuite_wild_start = 0;
-                                    gQuite_wild_end = 0;
-                                    gOn_me_wheels_start = 0;
-                                    gWoz_upside_down_at_all = 0;
-                                } else {
-                                    gWild_start = 0;
-                                }
-                            } else if (the_time - gQuite_wild_end < 300) {
+                                && gWoz_upside_down_at_all <= gQuite_wild_end
+                                && (gOn_me_wheels_start != 0 || the_time - gQuite_wild_end < 300)) {
+                            if (gOn_me_wheels_start == 0) {
                                 gOn_me_wheels_start = the_time;
-                                gWild_start = 0;
+                            } else if (the_time - gOn_me_wheels_start > 500
+                                    && !(the_car->collision_info->last_special_volume != NULL && the_car->collision_info->last_special_volume->gravity_multiplier != 1.f)) {
+                                DoFancyHeadup(18);
+                                EarnCredits(gCunning_stunt_bonus[gProgram_state.skill_level]);
+                                gLast_cunning_stunt = PDGetTotalTime();
+                                gQuite_wild_start = 0;
+                                gQuite_wild_end = 0;
+                                gOn_me_wheels_start = 0;
+                                gWoz_upside_down_at_all = 0;
                             }
+                        } else {
+                            gQuite_wild_start = 0;
+                            gQuite_wild_end = 0;
+                            gOn_me_wheels_start = 0;
+                            gWoz_upside_down_at_all = 0;
                         }
                     }
                 }
@@ -2721,6 +2757,14 @@ void C2_HOOK_FASTCALL DoLODCarModels(void) {
             BrVector3Sub(&tv, &car->car_master_actor->t.t.translate.t, (br_vector3*)gCamera_to_world.m[3]);
             level = gCar_simplification_factor[gGraf_spec_index][gCar_simplification_level] >= 0.001f ? BrVector3LengthSquared(&tv) / gCar_simplification_factor[gGraf_spec_index][gCar_simplification_level] : BR_SCALAR_MAX;
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+            {
+                extern int C2VitaLoad; /* vita_perf.c */
+                if ((C2VitaLoad & 1) && gCar_simplification_level == 0) {
+                    level = BrVector3LengthSquared(&tv) / 10.f; /* between the two best settings (50 and 5) */
+                }
+            }
+#endif
             for (j = car->count_detail_levels - 1; j > 0; j--) {
                 if (car->detail_levels[j] < level) {
                     break;
@@ -3091,7 +3135,7 @@ int C2_HOOK_FASTCALL ProcessForcesCallback(void* arg1, float* arg2, int arg3)
   int local_e4;
   /* port: the original's float locals form one contiguous frame (0x19c..0x0 below the
    * frame top); this code addresses vectors across neighbouring locals (&local_c8, &local_70,
-   * &local_bc[3], &local_80 - 1, ...), so they keep that exact layout here */
+   * &local_bc[3], &local_80, ...), so they keep that exact layout here */
   float pfc_frame[103];
 #define local_19c (pfc_frame[0])
 #define local_18c (pfc_frame[4])
@@ -3338,44 +3382,45 @@ LAB_0041cb10:
         }
         else {
 LAB_0041c87c:
+          /* Retail 0x41c8b7..0x41ca26 loads these slots as floats (fld), no integer conversions. */
           if (piVar19[-1] == 0) goto LAB_0041cb2a;
           piVar23 = (int *)piVar19[-2];
           piVar22 = (int *)0x0;
           if (((*piVar23 == 0) || (pcVar8 = *(char **)(*piVar23 + 0x14), pcVar8 == (char *)0x0)) ||
              ((*pcVar8 != '&' ||
-              (gUnknown_006b9c60[(int)pcVar8[2] + pcVar8[1] * 10] == 0)))) {
+              (gSmashable_track_indexable_triggers[(int)pcVar8[2] + pcVar8[1] * 10 - 11 * '0'] == 0)))) {
             piVar23 = (int *)piVar19[-1];
             if (((*piVar23 != 0) && (pcVar8 = *(char **)(*piVar23 + 0x14), pcVar8 != (char *)0x0))
                && ((*pcVar8 == '&' &&
-                   (gUnknown_006b9c60[(int)pcVar8[2] + pcVar8[1] * 10] != 0)))) {
-              local_e0 = *param_2 * (float)piVar19[0xb];
-              local_dc = *param_2 * (float)piVar19[0xc];
-              local_d8 = (float)piVar19[0xd] * *param_2;
-              fVar3 = (float)piVar19[6];
-              local_138 = (float)piVar19[5] + (float)piVar23[5];
-              fVar4 = (float)piVar19[7];
+                   (gSmashable_track_indexable_triggers[(int)pcVar8[2] + pcVar8[1] * 10 - 11 * '0'] != 0)))) {
+              local_e0 = *param_2 * ((float*)piVar19)[0xb];
+              local_dc = *param_2 * ((float*)piVar19)[0xc];
+              local_d8 = ((float*)piVar19)[0xd] * *param_2;
+              fVar3 = ((float*)piVar19)[6];
+              local_138 = ((float*)piVar19)[5] + ((float*)piVar23)[5];
+              fVar4 = ((float*)piVar19)[7];
               goto LAB_0041c95f;
             }
           }
           else {
-            local_e0 = *param_2 * (float)piVar19[8];
-            local_dc = *param_2 * (float)piVar19[9];
-            local_d8 = (float)piVar19[10] * *param_2;
-            fVar3 = (float)piVar19[3];
-            local_138 = (float)piVar19[2] + (float)piVar23[5];
-            fVar4 = (float)piVar19[4];
+            local_e0 = *param_2 * ((float*)piVar19)[8];
+            local_dc = *param_2 * ((float*)piVar19)[9];
+            local_d8 = ((float*)piVar19)[10] * *param_2;
+            fVar3 = ((float*)piVar19)[3];
+            local_138 = ((float*)piVar19)[2] + ((float*)piVar23)[5];
+            fVar4 = ((float*)piVar19)[4];
 LAB_0041c95f:
-            local_134 = fVar3 + (float)piVar23[6];
-            local_130 = fVar4 + (float)piVar23[7];
+            local_134 = fVar3 + ((float*)piVar23)[6];
+            local_130 = fVar4 + ((float*)piVar23)[7];
             piVar22 = piVar23;
           }
           if (piVar22 != (int *)0x0) {
-            local_118 = (float)piVar22[0x6a] +
-                        ((float)piVar22[0x1e] * local_130 - (float)piVar22[0x1f] * local_134);
-            local_114 = (float)piVar22[0x6b] +
-                        ((float)piVar22[0x1f] * local_138 - (float)piVar22[0x1d] * local_130);
-            local_110 = (float)piVar22[0x6c] +
-                        ((float)piVar22[0x1d] * local_134 - (float)piVar22[0x1e] * local_138);
+            local_118 = ((float*)piVar22)[0x6a] +
+                        (((float*)piVar22)[0x1e] * local_130 - ((float*)piVar22)[0x1f] * local_134);
+            local_114 = ((float*)piVar22)[0x6b] +
+                        (((float*)piVar22)[0x1f] * local_138 - ((float*)piVar22)[0x1d] * local_130);
+            local_110 = ((float*)piVar22)[0x6c] +
+                        (((float*)piVar22)[0x1d] * local_134 - ((float*)piVar22)[0x1e] * local_138);
             BrMatrix34ApplyV((br_vector3*)&local_c8, (const br_vector3*)&local_118, (const br_matrix34*)((char*)piVar22 + 0x8c));
             BrMatrix34ApplyV((br_vector3*)&local_d4, (const br_vector3*)&local_e0, (const br_matrix34*)((char*)piVar22 + 0x8c));
             BrMatrix34ApplyP((br_vector3*)&local_12c, (const br_vector3*)&local_138, (const br_matrix34*)((char*)piVar22 + 0x8c));
@@ -3620,9 +3665,10 @@ LAB_0041d351:
                   local_13c = *(float *)(iVar10 + 0x1b0) +
                               (*(float *)(iVar10 + 0x74) * local_178 -
                               *(float *)(iVar10 + 0x78) * local_17c);
-                  BrMatrix34ApplyV((br_vector3*)&local_144, (const br_vector3*)&local_fc, (const br_matrix34*)((char*)iVar10 + 0x8c));
-                  BrMatrix34ApplyV((br_vector3*)&local_150, (const br_vector3*)&local_18c, (const br_matrix34*)((char*)iVar10 + 0x8c));
-                  BrMatrix34ApplyP((br_vector3*)&local_17c, (const br_vector3*)local_f0, (const br_matrix34*)((char*)iVar10 + 0x8c));
+                  /* Retail 0x41d6db..0x41d714: object1-local velocity/force/point -> world. */
+                  BrMatrix34ApplyV((br_vector3*)&local_fc, (const br_vector3*)&local_144, (const br_matrix34*)((char*)iVar10 + 0x8c));
+                  BrMatrix34ApplyV((br_vector3*)&local_18c, (const br_vector3*)&local_150, (const br_matrix34*)((char*)iVar10 + 0x8c));
+                  BrMatrix34ApplyP((br_vector3*)local_f0, (const br_vector3*)&local_17c, (const br_matrix34*)((char*)iVar10 + 0x8c));
                   local_18c = local_18c * (float)gDouble_00589628;
                   local_188 = local_188 * (float)gDouble_00589628;
                   local_184 = local_184 * (float)gDouble_00589628;
@@ -3638,7 +3684,7 @@ LAB_0041d351:
                                  gFriction_materials[iVar10].sparkiness,(tCar_spec*)iVar15);
                   }
                   CrashNoise((br_vector3*)&local_18c,(br_vector3*)local_f0,iVar10);
-                  iVar15 = (int)((int)(sqrt(((float*)local_f0)[0] * ((float*)local_f0)[0] + ((float*)local_f0)[1] * ((float*)local_f0)[1] + ((float*)local_f0)[2] * ((float*)local_f0)[2]) * gFloat_005896d8) * (float)gDouble_00589628);
+                  iVar15 = (int)((int)(sqrt(local_fc * local_fc + local_f8 * local_f8 + local_f4 * local_f4) * gFloat_005896d8) * (float)gDouble_00589628);
                   if (gFriction_materials[iVar10].scrape_noise_index != -1) {
                     if (((gINT_00679400 == 0) || (iVar10 = DRS3SoundStillPlaying(gINT_00679400), iVar10 == 0)) &&
                        (0x1e < iVar15)) {
@@ -3646,6 +3692,7 @@ LAB_0041d351:
                       local_c8 = 0;
                       local_c4 = 0;
                       local_c0 = 0;
+                      C2_SOUND_RANDOM(1);
                       uVar11 = IRandomBetween(0xc000,0x14000);
                       puVar26 = &local_c8;
                       puVar25 = local_f0;
@@ -3655,6 +3702,7 @@ LAB_0041d351:
                       gINT_00679400 = DRS3StartSound3D(gCar_outlet,
                                                       gINT_0058f698[iVar21],
                                                       puVar25,puVar26,uVar27,iVar10,uVar11,uVar28);
+                      C2_SOUND_RANDOM(0);
                       gINT_00679404 = iVar15;
                     }
                     else if (gINT_00679404 < iVar15) {
@@ -3667,7 +3715,7 @@ LAB_0041d351:
             }
             else {
               FUN_0041deb0((tCar_spec*)*(int*)(*(int*)(iVar12 + 4) + 0x23c), &local_17c, &local_150, (tCar_spec*)*(int*)(iVar10 + 0x23c), local_194, (br_vector3*)&local_bc[3], *puVar26);
-              FUN_0041deb0((tCar_spec*)*(int*)(*(int*)(iVar12 + 8) + 0x23c), &local_164, &local_10c, (tCar_spec*)*(int*)(*(int*)(iVar12 + 4) + 0x23c), local_194, (const br_vector3*)((char*)&local_80 - sizeof(float)), **(undefined4 **)(iVar12 + 8));
+              FUN_0041deb0((tCar_spec*)*(int*)(*(int*)(iVar12 + 8) + 0x23c), &local_164, &local_10c, (tCar_spec*)*(int*)(*(int*)(iVar12 + 4) + 0x23c), local_194, (const br_vector3*)&local_80 /* retail 0x41d3d9: esp+0x130 */, **(undefined4 **)(iVar12 + 8));
               CrashEarnings((tCar_spec*)*(int*)(*(int*)(iVar12 + 4) + 0x23c), (tCar_spec*)*(int*)(*(int*)(iVar12 + 8) + 0x23c));
               iVar10 = *(int *)(iVar12 + 4);
               if (((float)gDouble_00589838 <
@@ -3710,23 +3758,28 @@ LAB_0041d351:
                    (1 < *(byte *)(iVar15 + 0x238))) && (*(byte *)(iVar15 + 0x238) < 5)) &&
                  ((((iVar10 == 0 || (*(int *)(iVar10 + 0x23c) == 0)) ||
                    (*(byte *)(iVar10 + 0x238) < 2)) || (4 < *(byte *)(iVar10 + 0x238))))) {
-                BrMatrix34ApplyP((br_vector3*)&local_17c, (const br_vector3*)local_f0, (const br_matrix34*)((char*)iVar15 + 0x8c));
+                /* Retail 0x41d9cd: object2-local point -> world. */
+                BrMatrix34ApplyP((br_vector3*)local_f0, (const br_vector3*)&local_164, (const br_matrix34*)((char*)iVar15 + 0x8c));
                 FUN_004d2320((tPhysics_object*)iVar15,(tPhysics_object*)iVar10,(void*)*(undefined4*)(iVar12 + 0xc),
-                             (undefined4)local_100[local_190],(br_vector3*)local_f0);
+                             local_100[local_190],(br_vector3*)local_f0);
               }
             }
             else {
-              BrMatrix34ApplyP((br_vector3*)&local_17c, (const br_vector3*)local_f0, (const br_matrix34*)((char*)iVar10 + 0x8c));
+              /* Retail 0x41d948: object1-local point -> world. */
+              BrMatrix34ApplyP((br_vector3*)local_f0, (const br_vector3*)&local_17c, (const br_matrix34*)((char*)iVar10 + 0x8c));
               FUN_004d2320((tPhysics_object*)iVar10,(tPhysics_object*)iVar15,(void*)*(undefined4*)(iVar12 + 0xc),
-                           (undefined4)local_100[local_190],(br_vector3*)local_f0);
+                           local_100[local_190],(br_vector3*)local_f0);
             }
           }
           if (gFloat_00589844 < local_19c) {
             if ((*(int *)(iVar12 + 4) != 0) && (*(char *)(*(int *)(iVar12 + 4) + 0x238) == '\x10'))
             {
               FUN_0042d1e0((tPhysics_object*)*(int*)(iVar12 + 4),local_194,(br_vector3*)&local_bc[3],(br_vector3*)&local_150);
-              BrMatrix34ApplyV((br_vector3*)&local_150, (const br_vector3*)&local_18c, (const br_matrix34*)((char*)iVar10 + 0x8c));
-              BrMatrix34ApplyP((br_vector3*)&local_17c, (const br_vector3*)local_f0, (const br_matrix34*)((char*)iVar10 + 0x8c));
+              /* Retail 0x41da57..0x41da75: object1-local force/point -> world. */
+              BrMatrix34ApplyV((br_vector3*)&local_18c, (const br_vector3*)&local_150,
+                  &(*(tPhysics_object**)(iVar12 + 4))->transform_matrix);
+              BrMatrix34ApplyP((br_vector3*)local_f0, (const br_vector3*)&local_17c,
+                  &(*(tPhysics_object**)(iVar12 + 4))->transform_matrix);
               local_18c = local_18c * (float)gDouble_00589628;
               local_188 = local_188 * (float)gDouble_00589628;
               local_184 = local_184 * (float)gDouble_00589628;
@@ -3736,8 +3789,11 @@ LAB_0041d351:
             if ((*(int *)(iVar12 + 8) != 0) && (*(char *)(*(int *)(iVar12 + 8) + 0x238) == '\x10'))
             {
               FUN_0042d1e0((tPhysics_object*)*(int*)(iVar12 + 8),local_194,(br_vector3*)&local_80,(br_vector3*)&local_10c);
-              BrMatrix34ApplyV((br_vector3*)&local_150, (const br_vector3*)&local_18c, (const br_matrix34*)((char*)iVar15 + 0x8c));
-              BrMatrix34ApplyP((br_vector3*)&local_17c, (const br_vector3*)local_f0, (const br_matrix34*)((char*)iVar15 + 0x8c));
+              /* Retail 0x41db05..0x41db23: object2-local force/point -> world. */
+              BrMatrix34ApplyV((br_vector3*)&local_18c, (const br_vector3*)&local_10c,
+                  &(*(tPhysics_object**)(iVar12 + 8))->transform_matrix);
+              BrMatrix34ApplyP((br_vector3*)local_f0, (const br_vector3*)&local_164,
+                  &(*(tPhysics_object**)(iVar12 + 8))->transform_matrix);
               local_18c = local_18c * (float)gDouble_00589628;
               local_188 = local_188 * (float)gDouble_00589628;
               local_184 = local_184 * (float)gDouble_00589628;
@@ -3753,7 +3809,8 @@ LAB_0041d351:
           if (((gPinball_factor != gFlyCarZero) && (*(int *)(iVar12 + 8) == 0)) &&
              (gFloat_0058984c < local_19c)) {
             if (pfVar18 == (float *)0x0) {
-              BrMatrix34ApplyV((br_vector3*)&local_18c, (const br_vector3*)&local_150, (const br_matrix34*)((char*)iVar10 + 0x8c));
+              BrMatrix34ApplyV((br_vector3*)&local_18c, (const br_vector3*)&local_150,
+                  &(*(tPhysics_object**)(iVar12 + 4))->transform_matrix);
               local_18c = local_18c * (float)gDouble_00589628;
               local_188 = local_188 * (float)gDouble_00589628;
               local_184 = local_184 * (float)gDouble_00589628;
@@ -3886,7 +3943,7 @@ void C2_HOOK_FASTCALL FUN_0041deb0(tCar_spec* pCar, const br_vector3* pPosition,
             if (pCar == NULL) {
                 return;
             }
-            if (pCar->driver > five) {
+            if (pCar->driver <= five) {
                 goto after_link;
             }
         }
@@ -3984,7 +4041,8 @@ after_link:
     if (gNet_mode != 3 || pOtherCar == NULL) {
         DamageCarInDirection(pCar, (float*)pPosition, &local.impulse[0], pOtherCar != NULL);
     }
-    FUN_0042d400(pCar, *(int*)&fVar1, pPoints, (br_vector3*)&local.force[0], gPHIL_last_physics_tick);
+    /* Retail 0x41e240: edx is the number of contact points (fifth argument). */
+    FUN_0042d400(pCar, (int)pArg5, pPoints, (br_vector3*)&local.force[0], gPHIL_last_physics_tick);
     if (pOtherCar != NULL && pOtherCar->driver == five && fVar1 > gDouble_00589888) {
         FUN_004c8540(pCar, (br_vector3*)pPosition, *(int*)&fVar1);
     }
@@ -4198,6 +4256,10 @@ fail:
         }
         non_car->collision_info->field_0x194 = zero;
         non_car->collision_info->field_0x198 = zero;
+        if (non_car->collision_info->physics_joint2 != (tPhysics_joint*)zero) {
+            BrMatrix34ApplyP(&non_car->collision_info->field_0x17c,
+                (br_vector3*)((tU8*)non_car->collision_info->physics_joint2 + 8), &non_car->collision_info->transform_matrix);
+        }
     } else {
         non_car->collision_info->M = non_car->attached_mass;
         *(float*)((tU8*)non_car + 0x14) = non_car->min_torque_squared;
@@ -4907,9 +4969,9 @@ void C2_HOOK_FASTCALL DoCameraControls(tCamera_key_flags *pCamera_controls, tU32
             }
             if (gCamera_zoom < zoom) {
                 gCamera_zoom = zoom;
-            }
-            if (up_and_down_mode && gCamera_zoom < 1.0f) {
-                gCamera_zoom = 1.0f;
+                if (up_and_down_mode && gCamera_zoom < 1.0f) {
+                    gCamera_zoom = 1.0f;
+                }
             }
         }
         if (swirl_mode && gProgram_state.current_car.speedo_speed < 0.001449275362318841) {
@@ -5050,7 +5112,7 @@ void C2_HOOK_FASTCALL GeneralisedPositionExternalCamera(tCar_spec* pCar, br_matr
             br_scalar dist;
             br_scalar l;
 
-            BrVector3Sub(&a, pPos, &old_camera_pos);
+            BrVector3Sub(&a, pPos, &gCamera_pos_before_collide);
             BrVector3Copy(&old_camera_pos, &gCamera_pos_before_collide);
             a.v[1] = 0.0f;
             if (manual_swing) {
@@ -5061,6 +5123,8 @@ void C2_HOOK_FASTCALL GeneralisedPositionExternalCamera(tCar_spec* pCar, br_matr
             if (gAction_replay_camera_mode != kActionReplayCameraMode_Standard || manual_swing
                     || BrVector3Dot((br_vector3*)pMat->m[2], &vn) < BrVector3Dot((br_vector3*)pMat->m[2], &gView_direction)) {
                 BrVector3Copy(&gView_direction, &vn);
+            } else {
+                BrVector3Copy(&vn, &gView_direction);
             }
             BrVector3Scale(&vn, &vn, -d);
             BrVector3Accumulate(&a, &vn);
@@ -5736,7 +5800,7 @@ void C2_HOOK_FASTCALL CheckForDeAttachmentOfNonCars(tU32 pTime) {
                                     &non_car->collision_info->field_0x17c);
                             }
                         }
-                        if ((tCar_spec*)non_car != gCar_to_view) {
+                        if (drop && (tCar_spec*)non_car != gCar_to_view) {
                             BrActorRemove(non_car_actor);
                             ClearSplashes(non_car->collision_info);
                             new_count -= 1;
@@ -5784,7 +5848,9 @@ __inline void C2_HOOK_FASTCALL StopSkid(tCar_spec* pC) {
 unsigned long long C2VitaPreFacesNS, C2VitaPreCarNS, C2VitaPreNonCarNS;
 unsigned C2VitaPreFacesCalls, C2VitaPreCarCalls, C2VitaPreNonCarCalls;
 extern unsigned long long C2VitaGLTicksNS(void);
-#define C2_PRE_T(acc, cnt, stmt) do { unsigned long long c2_t = C2VitaGLTicksNS(); stmt; acc += C2VitaGLTicksNS() - c2_t; ++cnt; } while (0)
+extern int C2VitaPhysTiming(void);
+#define C2_PRE_T(acc, cnt, stmt) do { if (C2VitaPhysTiming()) { unsigned long long c2_t = C2VitaGLTicksNS(); stmt; \
+    acc += C2VitaGLTicksNS() - c2_t; } else { stmt; } ++cnt; } while (0)
 #else
 #define C2_PRE_T(acc, cnt, stmt) stmt
 #endif
@@ -5899,6 +5965,83 @@ static void C2PortSpecRepair(tCar_spec* pCar) {
     }
 }
 #define C2_NANSPEC_BASE(car) C2PortSpecBaseline(car)
+
+/* port: stage probes inside MoveAndCollideCar/CalcForce. The first stage of a call that sees a non-finite value logs
+ * its name and values (NANCF), once per car at most a few times, then dumps the car's physics inputs (NANCFIN). */
+static int C2PortCFLogs;
+static int C2PortCFHit;
+static struct { tCar_spec* car; int n; } C2PortCFCars[16];
+static float C2PortCFDt;
+static int C2PortCFSlot(tCar_spec* pCar) {
+    int i;
+
+    for (i = 0; i < 16; i++) {
+        if (C2PortCFCars[i].car == pCar || C2PortCFCars[i].car == NULL) {
+            C2PortCFCars[i].car = pCar;
+            return i;
+        }
+    }
+    return 15;
+}
+static void C2PortCFBegin(tCar_spec* pCar, float pDt) {
+    (void)pCar;
+    C2PortCFHit = 0;
+    C2PortCFDt = pDt;
+}
+static void C2PortCFDump(tCar_spec* c) {
+    tPhysics_object* o = c->collision_info;
+
+    dr_dprintf("NANCFIN '%s' dt=%g cardt=%g M=%g I=(%g,%g,%g) v=(%g,%g,%g) om=(%g,%g,%g) vcs=(%g,%g,%g) curv=%g c1260=%g maxcurve=%g",
+        c->driver_name, C2PortCFDt, c->dt, o->M, o->I.v[0], o->I.v[1], o->I.v[2], o->v.v[0], o->v.v[1], o->v.v[2],
+        o->omega.v[0], o->omega.v[1], o->omega.v[2], o->velocity_car_space.v[0], o->velocity_car_space.v[1],
+        o->velocity_car_space.v[2], c->curvature, c->field_0x1260, c->maxcurve);
+    dr_dprintf("NANCFIN trac=%g mu=(%g,%g,%g) brake=%g acc=%g rollres=%g steerroll=%g downf=%g slipred=%g grip=%g revs=%g trev=%g speed=%g wc=%d gear=%d nw=%d",
+        c->traction_multiplier, c->mu.v[0], c->mu.v[1], c->mu.v[2], c->brake_force, c->acc_force, c->rolling_resistance,
+        c->steerable_rolling_resistance, c->downforce_to_weight, c->friction_slipping_reduction, c->grip_multiplier,
+        c->revs, c->target_revs, c->speed, (int)c->wall_climber_mode, (int)c->gear, (int)c->number_of_wheels_on_ground);
+    dr_dprintf("NANCFIN wpos0=(%g,%g,%g) wpos2z=%g com=(%g,%g,%g) susp=(%g,%g) sk=(%g,%g) sb=(%g,%g) oldd=(%g,%g,%g,%g) wdo=(%g,%g,%g,%g)",
+        c->wpos[0].v[0], c->wpos[0].v[1], c->wpos[0].v[2], c->wpos[2].v[2], c->centre_of_mass_world_scale.v[0],
+        c->centre_of_mass_world_scale.v[1], c->centre_of_mass_world_scale.v[2], c->susp_height[0], c->susp_height[1],
+        c->sk[0], c->sk[1], c->sb[0], c->sb[1], c->oldd[0], c->oldd[1], c->oldd[2], c->oldd[3], c->wheel_dam_offset[0],
+        c->wheel_dam_offset[1], c->wheel_dam_offset[2], c->wheel_dam_offset[3]);
+}
+static void C2PortCF(const char* pStage, tCar_spec* pCar, int pN, const float* pV) {
+    int i, bad = 0, slot;
+
+    if (C2PortCFHit || C2PortCFLogs >= 40) {
+        return;
+    }
+    for (i = 0; i < pN; i++) {
+        if (pV[i] != pV[i] || pV[i] - pV[i] != 0.f) {
+            bad = 1;
+        }
+    }
+    if (!bad) {
+        return;
+    }
+    C2PortCFHit = 1;
+    slot = C2PortCFSlot(pCar);
+    if (C2PortCFCars[slot].n >= 3) {
+        return;
+    }
+    C2PortCFCars[slot].n++;
+    C2PortCFLogs++;
+    {
+        char line[400];
+        int len = 0;
+
+        for (i = 0; i < pN && len < (int)sizeof(line) - 24; i++) {
+            len += sprintf(line + len, " %g", pV[i]);
+        }
+        dr_dprintf("NANCF stage=%s '%s' driver=%d knackered=%d vals:%s", pStage, pCar->driver_name, (int)pCar->driver,
+            (int)pCar->knackered, line);
+    }
+    if (C2PortCFCars[slot].n == 1) {
+        C2PortCFDump(pCar);
+    }
+}
+#define C2_CF(stage, car, ...) do { float c2cf[] = { __VA_ARGS__ }; C2PortCF(stage, car, (int)(sizeof(c2cf) / sizeof(c2cf[0])), c2cf); } while (0)
+#define C2_CF_BEGIN(car, dt) C2PortCFBegin(car, dt)
 #define C2_NANSPEC_FIX(car) C2PortSpecRepair(car)
 #define C2_NANPROBE(stage, obj, who) C2PortProbe(stage, obj, who, &c2_nan_seen)
 #define C2_NANPROBE_ALL(stage) C2PortProbeAll(stage, &c2_nan_seen)
@@ -5907,6 +6050,7 @@ static void C2PortSpecRepair(tCar_spec* pCar) {
 #define C2_NANPROBE_ALL(stage) ((void)0)
 #define C2_NANSPEC_BASE(car) ((void)0)
 #define C2_NANSPEC_FIX(car) ((void)0)
+#define C2_CF_BEGIN(car, dt) ((void)0)
 #endif
 // FUNCTION: CARMA2_HW 0x00415890
 void C2_HOOK_FASTCALL APTCPreCollision(void) {
@@ -6237,11 +6381,16 @@ void C2_HOOK_FASTCALL C2_MOVE_AND_COLLIDE_CAR_BODY(tCar_spec* pCar, br_scalar pD
         return;
     }
 
+    C2_CF_BEGIN(pCar, pDt);
     pCar->new_skidding = 0;
     if (pCar->collision_info->water_d != 10000.f) {
         TestAutoSpecialVolume(pCar->collision_info);
     }
     MungeSpecialVolume(pCar->collision_info);
+#ifndef CARPOCALYPSE2_MATCHING
+    C2_CF("body-volume", pCar, pCar->collision_info->v.v[0], pCar->collision_info->v.v[1], pCar->collision_info->v.v[2],
+        pCar->collision_info->omega.v[0], pCar->collision_info->omega.v[1], pCar->collision_info->omega.v[2]);
+#endif
     BrVector3Scale((br_vector3*)&pCar->car_master_actor->t.t.mat.m[3],
         (br_vector3*)&pCar->car_master_actor->t.t.mat.m[3], WORLD_SCALE);
 
@@ -6384,6 +6533,11 @@ void C2_HOOK_FASTCALL C2_MOVE_AND_COLLIDE_CAR_BODY(tCar_spec* pCar, br_scalar pD
         }
     }
 
+#ifndef CARPOCALYPSE2_MATCHING
+    C2_CF("body-after-force", pCar, pCar->collision_info->v.v[0], pCar->collision_info->v.v[1], pCar->collision_info->v.v[2],
+        pCar->collision_info->omega.v[0], pCar->collision_info->omega.v[1], pCar->collision_info->omega.v[2],
+        pCar->revs, pCar->target_revs, pCar->torque);
+#endif
     BrVector3InvScale((br_vector3*)&pCar->car_master_actor->t.t.mat.m[3],
         (br_vector3*)&pCar->car_master_actor->t.t.mat.m[3], WORLD_SCALE);
     BrMatrix34ApplyP(&pCar->pos, &pCar->collision_info->cmpos,
@@ -6833,6 +6987,9 @@ void C2_HOOK_FASTCALL ApplyPhysicsToCars(tU32 pLast_tick_time, tU32 pFrame_perio
     {
         extern unsigned long long C2VitaPhysBoxNS, C2VitaPhysFaceCollNS, C2VitaPhysObjCollNS;
         extern unsigned C2VitaPhysBoxFaces, C2VitaPhysDetects, C2VitaPhysPairs, C2VitaPhysHinges, C2VitaPhysPasses;
+        extern unsigned long long C2VitaPhysMatrixNS, C2VitaPhysSolveNS, C2VitaPhysForcesNS, C2VitaPhysOverlapNS;
+        extern unsigned C2VitaPhysRowsMax;
+        C2VitaPhysMatrixNS = C2VitaPhysSolveNS = C2VitaPhysForcesNS = C2VitaPhysOverlapNS = C2VitaPhysRowsMax = 0;
         C2VitaPhysBoxNS = C2VitaPhysFaceCollNS = C2VitaPhysObjCollNS = 0;
         C2VitaPhysBoxFaces = C2VitaPhysDetects = C2VitaPhysPairs = C2VitaPhysHinges = C2VitaPhysPasses = 0;
     }
@@ -6907,7 +7064,8 @@ static void C2VitaPhysicsSpike(unsigned long long start, unsigned long long fini
     extern unsigned long long C2VitaPhysPreNS, C2VitaPhysMungeNS, C2VitaPhysPostNS, C2VitaPhysFlushNS;
     static unsigned logged;
     unsigned long long end = C2VitaGLTicksNS();
-    if (end - start < 15000000ull || logged >= 400) return;
+    extern int C2VitaSlowLog;
+    if (end - start < (C2VitaSlowLog ? 6000000ull : 15000000ull) || logged >= 400) return;
     ++logged;
     {
         extern unsigned long long C2VitaPhysBoxNS, C2VitaPhysFaceCollNS, C2VitaPhysObjCollNS;
@@ -6915,6 +7073,10 @@ static void C2VitaPhysicsSpike(unsigned long long start, unsigned long long fini
         C2VitaLog("VITA PHYS DETECT box_us=%llu box_faces=%u detects=%u facecoll_us=%llu objcoll_us=%llu pairs=%u hinges=%u passes=%u\n",
             C2VitaPhysBoxNS / 1000, C2VitaPhysBoxFaces, C2VitaPhysDetects, C2VitaPhysFaceCollNS / 1000,
             C2VitaPhysObjCollNS / 1000, C2VitaPhysPairs, C2VitaPhysHinges, C2VitaPhysPasses);
+        extern unsigned long long C2VitaPhysMatrixNS, C2VitaPhysSolveNS, C2VitaPhysForcesNS, C2VitaPhysOverlapNS;
+        extern unsigned C2VitaPhysRowsMax;
+        C2VitaLog("VITA PHYS SOLVE overlap_us=%llu matrix_us=%llu solve_us=%llu rows_max=%u forces_us=%llu\n",
+            C2VitaPhysOverlapNS / 1000, C2VitaPhysMatrixNS / 1000, C2VitaPhysSolveNS / 1000, C2VitaPhysRowsMax, C2VitaPhysForcesNS / 1000);
     }
     extern unsigned long long C2VitaPreFacesNS, C2VitaPreCarNS, C2VitaPreNonCarNS;
     extern unsigned C2VitaPreFacesCalls, C2VitaPreCarCalls, C2VitaPreNonCarCalls;
@@ -7286,17 +7448,18 @@ void C2_HOOK_FASTCALL ConditionallyNoteSkid(tCar_spec* pCar, tFace_ref** faces, 
     C2_HOOK_STATIC_ASSERT_STRUCT_OFFSET(tCar_spec, special_start, 0x15ac);
 
     face = faces[pIndex];
-    if (face != NULL) {
-        material = face->material;
-        if (material != NULL) {
-            if (material->colour_map != NULL && ((tU8*)material->colour_map)[0x2c] == 0x12) {
-                return;
-            }
-            if (material->identifier != NULL
-                    && strlen(material->identifier) == 11
-                    && material->identifier[5] == '|') {
-                return;
-            }
+    if (face == NULL) {
+        return;
+    }
+    material = face->material;
+    if (material != NULL) {
+        if (material->colour_map != NULL && ((tU8*)material->colour_map)[0x2c] == 0x12) {
+            return;
+        }
+        if (material->identifier != NULL
+                && strlen(material->identifier) == 11
+                && material->identifier[5] == '|') {
+            return;
         }
     }
 
@@ -7358,6 +7521,8 @@ void C2_HOOK_FASTCALL CalcForce(tCar_spec* pCar, br_scalar pDt) {
     br_scalar deltaomega;
     br_scalar lateral_speed;
     br_scalar yaw_inertia;
+    br_scalar travel_direction;
+    br_scalar front_resistance;
     br_vector3 velocity_car_space_ws;
     br_scalar v98;
     br_scalar v99;
@@ -7384,6 +7549,9 @@ void C2_HOOK_FASTCALL CalcForce(tCar_spec* pCar, br_scalar pDt) {
     br_vector3 tv;
     br_vector3 tmp;
     br_vector3 ray_dir;
+    br_vector3 local_ray_dir;
+    br_vector3 ray_end;
+    br_vector3 hit_pos;
     br_vector3 normal;
     br_vector3 nor2;
     br_vector3 vplane;
@@ -7400,6 +7568,7 @@ void C2_HOOK_FASTCALL CalcForce(tCar_spec* pCar, br_scalar pDt) {
     tFace_ref* faces[4];
     tPhysics_object* objs[4];
     tPhysics_object* pObj;
+    tPhysics_shape* pShape;
     tPhysics_object** pList;
     tFace_ref* pFace;
     br_matrix34* mat;
@@ -7417,6 +7586,10 @@ void C2_HOOK_FASTCALL CalcForce(tCar_spec* pCar, br_scalar pDt) {
     vol = pCar->collision_info->last_special_volume;
     wheelratio = (pCar->wpos[2].v[2] - pCar->centre_of_mass_world_scale.v[2])
         / (pCar->wpos[0].v[2] - pCar->centre_of_mass_world_scale.v[2]);
+#ifndef CARPOCALYPSE2_MATCHING
+    C2_CF("cf-in", pCar, wheelratio, pDt, pCar->collision_info->M, pCar->collision_info->I.v[0], pCar->collision_info->I.v[1],
+        pCar->collision_info->I.v[2], pCar->curvature, pCar->collision_info->v.v[0], pCar->collision_info->v.v[1], pCar->collision_info->v.v[2], pCar->collision_info->omega.v[0], pCar->collision_info->omega.v[1], pCar->collision_info->omega.v[2]);
+#endif
     faces[0] = NULL;
     faces[1] = NULL;
     faces[2] = NULL;
@@ -7443,7 +7616,7 @@ void C2_HOOK_FASTCALL CalcForce(tCar_spec* pCar, br_scalar pDt) {
     for (i = 0; i < 4; i++) {
         BrMatrix34ApplyP(&wheel_pos[i], &pCar->wpos[i], mat);
     }
-    k = (pCar->susp_height[0] < pCar->susp_height[1] ? pCar->susp_height[0] : pCar->susp_height[1]) - (-0.5);
+    k = (pCar->susp_height[0] <= pCar->susp_height[1] ? pCar->susp_height[1] : pCar->susp_height[0]) - (-0.5);
     d[0] = 2.f;
     d[1] = 2.f;
     BrVector3Scale(&tmp, &b, k);
@@ -7453,6 +7626,11 @@ void C2_HOOK_FASTCALL CalcForce(tCar_spec* pCar, br_scalar pDt) {
         BrVector3InvScale(&ray_pos[i], &wheel_pos[i], WORLD_SCALE);
     }
     BrVector3InvScale(&ray_dir, &tmp, WORLD_SCALE);
+#ifndef CARPOCALYPSE2_MATCHING
+    C2_CF("cf-rays", pCar, k, d[0], d[1], d[2], d[3], ray_dir.v[0], ray_dir.v[1], ray_dir.v[2], ray_pos[0].v[0], ray_pos[0].v[1],
+        ray_pos[0].v[2], wheel_pos[0].v[0], wheel_pos[0].v[1], wheel_pos[0].v[2]);
+#endif
+    ts = 0.f;
     for (i = pCar->collision_info->box_face_start, pFace = &gFace_list__car[i];
             i < pCar->collision_info->box_face_end;
             i++, pFace++) {
@@ -7492,29 +7670,23 @@ void C2_HOOK_FASTCALL CalcForce(tCar_spec* pCar, br_scalar pDt) {
         if (!BoundsOverlapTest__finteray(&bounds, &pObj->field_0xf4)) {
             continue;
         }
-        BrMatrix34TApplyV(&ray_dir, &ray_dir, &pObj->transform_matrix);
-        if (pObj->shape == NULL) {
-            continue;
-        }
-        for (;;) {
-            BrMatrix34ApplyP(&pObj->cmpos, &pObj->cmpos, &pObj->transform_matrix);
+        BrMatrix34TApplyV(&local_ray_dir, &ray_dir, &pObj->transform_matrix);
+        for (pShape = pObj->shape; pShape != NULL; pShape = pShape->common.next) {
             for (j = 0; j < 4; j++) {
                 DrMatrix34ApplyLPInverse(&tmp, &ray_pos[j], &pObj->transform_matrix);
-                ShapeRayCast(&tmp, &ray_dir, (const tPhysics_shape*)pObj->shape, &pObj->cmpos, &ts, &normal);
+                BrVector3Add(&ray_end, &tmp, &local_ray_dir);
+                /* Retail ignores the return value and reuses the factor (0x418d78..0x418d8d). */
+                ShapeRayCast(&tmp, &ray_end, pShape, &hit_pos, &ts, &normal);
                 if (ts < d[j]) {
                     normal.v[0] = -normal.v[0];
                     normal.v[1] = -normal.v[1];
                     normal.v[2] = -normal.v[2];
-                    BrMatrix34ApplyV(&normal, &normal, &pObj->transform_matrix);
+                    BrMatrix34ApplyV(&pCar->nor[j], &normal, &pObj->transform_matrix);
                     d[j] = ts;
                     faces[j] = NULL;
                     objs[j] = pObj;
                 }
             }
-            if (pObj->next == NULL) {
-                break;
-            }
-            pObj = (tPhysics_object*)pObj->next;
         }
     }
     if (pCar->collision_info->last_special_volume != NULL
@@ -7543,6 +7715,32 @@ void C2_HOOK_FASTCALL CalcForce(tCar_spec* pCar, br_scalar pDt) {
             pCar->material_index[i] = 0;
         }
         BrMatrix34TApplyV(&norm[i], &pCar->nor[i], mat);
+#ifndef CARPOCALYPSE2_MATCHING
+        /* Port: discard invalid contacts before bumpiness converts coordinates to integers. */
+        {
+            int bad_contact;
+            int axis;
+
+            bad_contact = *pd != *pd || *pd - *pd != 0.f;
+            for (axis = 0; axis < 3; axis++) {
+                if (pCar->nor[i].v[axis] != pCar->nor[i].v[axis]
+                        || pCar->nor[i].v[axis] - pCar->nor[i].v[axis] != 0.f
+                        || norm[i].v[axis] != norm[i].v[axis]
+                        || norm[i].v[axis] - norm[i].v[axis] != 0.f) {
+                    bad_contact = 1;
+                }
+            }
+            if (bad_contact) {
+                force[i] = 0.f;
+                d[i] = pCar->susp_height[i / 2];
+                pCar->oldd[i] = d[i];
+                dd[i] = 0.f;
+                faces[i] = NULL;
+                objs[i] = NULL;
+                continue;
+            }
+        }
+#endif
         if (mat_list[pCar->material_index[i]].bumpiness != 0.f) {
             br_scalar tv0 = pCar->nor[i].v[0] * *pd;
             br_scalar tv2 = pCar->nor[i].v[2] * *pd;
@@ -7595,10 +7793,13 @@ void C2_HOOK_FASTCALL CalcForce(tCar_spec* pCar, br_scalar pDt) {
         }
         dd[i] = pCar->oldd[i] - d[i];
         pCar->oldd[i] = d[i];
-        if (objs[i] == NULL || force[i] == 0.f) {
+        if (objs[i] == NULL) {
             continue;
         }
         pCar->field_0x195c = (unsigned int)objs[i];
+        if (force[i] == 0.f) {
+            continue;
+        }
         if (objs[i]->disable_move_rotate != 0
                 && objs[i]->owner != NULL
                 && objs[i]->flags_0x238 == 1
@@ -7607,15 +7808,28 @@ void C2_HOOK_FASTCALL CalcForce(tCar_spec* pCar, br_scalar pDt) {
             continue;
         }
         objs[i]->disable_move_rotate = 0;
-        ts = pCar->collision_info->M * pDt / (force[i] / 6.9);
-        tmp.v[0] = ts * b.v[0];
-        tmp.v[1] = ts * b.v[1];
-        tmp.v[2] = ts * b.v[2];
+        ts = pDt * force[i] * (1.0 / 6.9);
+        tmp.v[0] = (ts / objs[i]->M) * b.v[0];
+        tmp.v[1] = (ts / objs[i]->M) * b.v[1];
+        tmp.v[2] = (ts / objs[i]->M) * b.v[2];
         objs[i]->v.v[0] = tmp.v[0] + objs[i]->v.v[0];
         objs[i]->v.v[1] = tmp.v[1] + objs[i]->v.v[1];
         objs[i]->v.v[2] = tmp.v[2] + objs[i]->v.v[2];
-        if (gUNK_006793d0 == 2) {
-            pCar->collision_info->field_0x49c = (int)&gZero;
+        if (gNet_mode == eNet_mode_host) {
+            pCar->collision_info->field_0x49c = gPHIL_last_physics_tick + 0x28;
+        }
+        if ((objs[i]->flags & 0x800) == 0) {
+            BrMatrix34ApplyP(&tv, &objs[i]->cmpos, &objs[i]->transform_matrix);
+            a.v[0] = wheel_pos[i].v[0] * (1.0 / 6.9) - tv.v[0];
+            a.v[1] = wheel_pos[i].v[1] * (1.0 / 6.9) - tv.v[1];
+            a.v[2] = wheel_pos[i].v[2] * (1.0 / 6.9) - tv.v[2];
+            tmp.v[0] = (a.v[1] * b.v[2] - a.v[2] * b.v[1]) * ts;
+            tmp.v[1] = (a.v[2] * b.v[0] - a.v[0] * b.v[2]) * ts;
+            tmp.v[2] = (a.v[0] * b.v[1] - a.v[1] * b.v[0]) * ts;
+            BrMatrix34TApplyV(&tv, &tmp, &objs[i]->transform_matrix);
+            for (j = 0; j < 3; j++) {
+                objs[i]->omega.v[j] += tv.v[j] / objs[i]->I.v[j];
+            }
         }
     }
     if (objs[0] != NULL
@@ -7630,9 +7844,13 @@ void C2_HOOK_FASTCALL CalcForce(tCar_spec* pCar, br_scalar pDt) {
             && (((tNon_car_spec*)objs[0]->owner)->flags & 0xff) == 0
             && (((tNon_car_spec*)objs[0]->owner)->flags & 0xff00) == 0
             && ((tNon_car_spec*)objs[0]->owner)->field_0xf8 == 0
-            && gUNK_006793d0 != 3) {
-        ((tNon_car_spec*)objs[0]->owner)->flags = (((tNon_car_spec*)objs[0]->owner)->flags & 1) | 1;
+            && gNet_mode != eNet_mode_client) {
+        ((tNon_car_spec*)objs[0]->owner)->flags = (((tNon_car_spec*)objs[0]->owner)->flags & ~0xff) | 1;
     }
+#ifndef CARPOCALYPSE2_MATCHING
+    C2_CF("cf-susp", pCar, force[0], force[1], force[2], force[3], d[0], d[1], d[2], d[3], B.v[0], B.v[1], B.v[2], f.v[0], f.v[1],
+        f.v[2], (float)normnum);
+#endif
     if (pCar->collision_info->disable_move_rotate != 0 && normnum == 0) {
         goto steer_centre;
     }
@@ -7680,9 +7898,8 @@ steer_centre:
                         + pCar->collision_info->omega.v[0] * pCar->road_normal.v[0])
                 * (pDt / (pCar->wpos[0].v[2] - pCar->wpos[2].v[2])));
             ts2 = -(pCar->curvature * pDt);
-            /* retail 0x4197c0..0x4197f4: the curvature decay ts2 is used only when it is at least as
-             * large as the yaw-based correction ts and has the same sign */
-            if (fabs(ts2) >= fabs(ts) && ts * ts2 >= 0.f) {
+            /* Retail selects curvature decay if it is larger or opposes the yaw correction. */
+            if (fabs(ts) < fabs(ts2) || ts * ts2 < 0.f) {
                 ts = ts2;
             }
             if (gKey_mapping[47] < 143 || gKey_mapping[48] < 143) {
@@ -7699,6 +7916,9 @@ steer_centre:
             SetJoystickFFBSteeringForce(ffb_force - (int)((dd[2] - dd[3]) * -30000.f));
         }
     }
+#ifndef CARPOCALYPSE2_MATCHING
+    C2_CF("cf-grav", pCar, B.v[0], B.v[1], B.v[2], pCar->curvature, pCar->collision_info->field_0x54.v[1]);
+#endif
     if (normnum != 0) {
         count = 0;
         best_index = -1;
@@ -7746,6 +7966,19 @@ steer_centre:
                 &pCar->collision_info->v, &tv, 0, 0);
         }
         FlushSmashQueue(1);
+#ifndef CARPOCALYPSE2_MATCHING
+        /* The summed normal is in car space, where the car's up direction is +Y. */
+        {
+            br_scalar normal_length_squared;
+
+            normal_length_squared = BrVector3LengthSquared(&pCar->road_normal);
+            if (normal_length_squared != normal_length_squared
+                    || normal_length_squared - normal_length_squared != 0.f
+                    || normal_length_squared <= (BR_SCALAR_EPSILON * 2) * (BR_SCALAR_EPSILON * 2)) {
+                BrVector3SetFloat(&pCar->road_normal, 0.f, 1.f, 0.f);
+            }
+        }
+#endif
         BrVector3NormaliseQuick(&pCar->road_normal, &pCar->road_normal);
         /* retail 0x419b16..0x419bae: from here on CalcForce works with the car-space velocity in
          * world-scale units (collision_info->velocity_car_space * 6.9, esp+0xb0) */
@@ -7780,8 +8013,7 @@ steer_centre:
                 if (ts > 1.f) {
                     pCar->field_0x12a8 = 1;
                 }
-            }
-            if (pCar->field_0x12a8 != 0
+            } else if (pCar->field_0x12a8 != 0
                 && (pCar->oldd[2] < pCar->susp_height[1] || pCar->oldd[3] < pCar->susp_height[1])) {
                 pCar->field_0x12a8 = 0;
             }
@@ -7803,6 +8035,7 @@ steer_centre:
         } else {
             ts = -1.f;
         }
+        travel_direction = ts;
         ts2 = BrVector3Length(&vplane);
         deltaomega = ts2 * pCar->curvature * ts;
         deltaomega = deltaomega - BrVector3Dot(&pCar->collision_info->omega, &pCar->road_normal);
@@ -7811,6 +8044,10 @@ steer_centre:
         /* retail 0x41a02a..0x41a053: C2 keeps the yaw inertia in physics units; CalcForce scales it by
          * 47.61 (= WORLD_SCALE^2) and keeps the product (esp+0x40) for the grip-limit block below */
         yaw_inertia = pCar->collision_info->I.v[1] * 47.61f;
+#ifndef CARPOCALYPSE2_MATCHING
+        C2_CF("cf-yaw", pCar, deltaomega, yaw_inertia, ts2, ts, pCar->road_normal.v[0], pCar->road_normal.v[1], pCar->road_normal.v[2],
+            v103.v[0], v103.v[1], v103.v[2], velocity_car_space_ws.v[0], velocity_car_space_ws.v[1], velocity_car_space_ws.v[2]);
+#endif
         friction_number = yaw_inertia / pDt * deltaomega;
         ts = friction_number / (pCar->wpos[2].v[2] - pCar->wpos[0].v[2]);
         v108 = ts;
@@ -7838,6 +8075,9 @@ steer_centre:
         v98 = friction_number * pCar->curvature;
         friction_number = BrVector3Dot(&velocity_car_space_ws, &rightplane) * pCar->collision_info->M / pDt;
         v129 = BrVector3Dot(&rightplane, &B) + friction_number;
+#ifndef CARPOCALYPSE2_MATCHING
+        C2_CF("cf-lat", pCar, friction_number, v108, v109, v98, v129, wheelratio, rightplane.v[0], rightplane.v[1], rightplane.v[2], lateral_speed);
+#endif
         v128 = pCar->mu.v[0] * pCar->brake_force / (pCar->mu.v[1] / pCar->traction_multiplier + pCar->mu.v[0]);
         v125 = pCar->brake_force - v128;
         ts = (pCar->damage_units[7].damage_level + pCar->damage_units[6].damage_level) / 2;
@@ -7849,16 +8089,16 @@ steer_centre:
             v125 = (1.f - (ts - 20.f) / 80.f) * (1.f - (ts - 20.f) / 80.f) * v125;
         }
         ts2 = (force[1] + force[0]) * pCar->rolling_resistance + v128;
-        v106 = (force[2] + force[3]) * pCar->steerable_rolling_resistance + v125;
+        front_resistance = (force[2] + force[3]) * pCar->steerable_rolling_resistance + v125;
         v128 = pCar->wpos[0].v[2] - pCar->wpos[2].v[2];
         v128 = sqrt(v128 * v128 * pCar->curvature * pCar->curvature + 1.0);
-        v106 = v106 / v128;
+        v106 = front_resistance / v128;
         v134 = v106 + ts2;
         if (fabs(v129) < fabs(v134)) {
-            ts2 = v129 / v134 * ts2;
-            v106 = v129 / v134 * v106;
+            ts2 = fabs(v129 / v134) * ts2;
+            v106 = fabs(v129 / v134) * v106;
         }
-        if ((v106 + ts2) * v129 < 0.f) {
+        if ((front_resistance + ts2) * v129 < 0.f) {
             ts2 = -ts2;
             v106 = -v106;
         }
@@ -7872,6 +8112,9 @@ steer_centre:
         }
         v99 = v99 / pCar->traction_multiplier;
         v135 = sqrt(v99 * v99 + v109 * v109) / 2.0;
+#ifndef CARPOCALYPSE2_MATCHING
+        C2_CF("cf-brake", pCar, v99, v106, v125, v128, v134, v135, v129, ts2);
+#endif
         GetOilFrictionFactors(pCar, &fl_oil_factor, &fr_oil_factor, &rl_oil_factor, &rr_oil_factor);
         for (i = 0; i < 4; i++) {
             if (pCar->oil_remaining[i] != 0.f) {
@@ -7883,13 +8126,13 @@ steer_centre:
         } else {
             v116 = pCar->grip_multiplier;
         }
-        BrVector3Sub(&a, &pCar->wpos[0], &pCar->centre_of_mass_world_scale);
-        BrVector3Cross(&a, &pCar->collision_info->omega, &a);
+        BrVector3Sub(&tmp, &pCar->wpos[0], &pCar->centre_of_mass_world_scale);
+        BrVector3Cross(&a, &pCar->collision_info->omega, &tmp);
         BrVector3Accumulate(&a, &velocity_car_space_ws);
         if (pCar != NULL && pCar->driver >= eDriver_net_human
             && (((pCar->keys.left || pCar->joystick.left > 0x8000) && pCar->curvature > 0.f && deltaomega > 0.1 && a.v[0] > 0.f)
                 || ((pCar->keys.right || pCar->joystick.right > 0x8000) && pCar->curvature < 0.f && deltaomega < 0.1 && a.v[0] < 0.f))
-            && ts > 0.f) {
+            && travel_direction > 0.f) {
             friction_number = pCar->mu.v[0];
         } else {
             friction_number = pCar->mu.v[2];
@@ -7899,6 +8142,9 @@ steer_centre:
             }
             friction_number = (pCar->mu.v[2] - pCar->mu.v[0]) * ts2 + friction_number;
         }
+#ifndef CARPOCALYPSE2_MATCHING
+        C2_CF("cf-oil", pCar, fl_oil_factor, fr_oil_factor, rl_oil_factor, rr_oil_factor, v116, friction_number, a.v[0], a.v[1], a.v[2]);
+#endif
         maxfl = sqrt(force[0]) * friction_number * (rl_oil_factor * v116) * mat_list[pCar->material_index[0]].tyre_road_friction;
         maxfr = sqrt(force[1]) * friction_number * (rr_oil_factor * v116) * mat_list[pCar->material_index[1]].tyre_road_friction;
         pCar->max_force_rear = maxfr + maxfl;
@@ -7915,9 +8161,9 @@ steer_centre:
             if (pCar->max_force_rear <= v87) {
                 pCar->torque = -(pCar->revs * pCar->revs / 100000000.f) - 0.1f;
             } else {
-                float v177 = sqrt(pCar->max_force_rear * pCar->max_force_rear - v87 * v87);
+                float v177 = sqrt(pCar->max_force_rear * 0.99f * pCar->max_force_rear * 0.99f - v87 * v87);
                 ts3 = ts2 < 0.f ? -1.f : 1.f;
-                ts4 = (ts2 - ts3 * v177) * 0.99f;
+                ts4 = ts2 - ts3 * v177;
                 if (fabs(ts2) > fabs(ts4)) {
                     ts2 = ts4;
                 }
@@ -7936,6 +8182,9 @@ steer_centre:
             maxfl = friction_number * maxfl;
             maxfr = friction_number * maxfr;
         }
+#ifndef CARPOCALYPSE2_MATCHING
+        C2_CF("cf-rear-grip", pCar, maxfl, maxfr, v135, v99, v109, pCar->torque, pCar->max_force_rear);
+#endif
         if (fabs(v109) > maxfr + maxfl && maxfr + maxfl > 0.1f) {
             /* retail 0x41aa36..0x41abb7: scale the rear forces down to the grip limit, rebalance the
              * front lateral force so the yaw/lateral motion stays consistent, then undo the scale.
@@ -8020,7 +8269,7 @@ steer_centre:
         case 3:
             force[0] = pCar->friction_slipping_reduction * maxfl;
             force[1] = pCar->friction_slipping_reduction * maxfr;
-            pCar->wheel_slip |= 2;
+            pCar->wheel_slip = 2;
             pV = (v135 * 2.0 - maxfl - maxfr) / (maxfr + maxfl);
             if (&gProgram_state.current_car == pCar) {
                 ts2 = 20.f;
@@ -8045,6 +8294,11 @@ steer_centre:
                 }
             }
             break;
+        }
+        if (pCar->wheel_slip != 0 && pCar->turn_speed * pCar->curvature > 0.f
+                && fabs(v109) > 0.01f && pCar->curvature * v109 < 0.f
+                && !pCar->keys.change_down && !pCar->keys.backwards) {
+            pCar->turn_speed = 0.f;
         }
         v135 = sqrt(v108 * v108 + v98 * v98) / 2.0;
         if (v135 > 0.0001f) {
@@ -8129,6 +8383,9 @@ steer_centre:
             }
             break;
         }
+#ifndef CARPOCALYPSE2_MATCHING
+        C2_CF("cf-fwd-grip", pCar, force[0], force[1], force[2], force[3], v98, v99, v108, v109, v135, maxfl, maxfr);
+#endif
         BrVector3Scale(&v136, &rightplane, v99);
         BrVector3Scale(&a, &v103, v109);
         BrVector3Accumulate(&v136, &a);
@@ -8149,6 +8406,8 @@ steer_centre:
             BrVector3Accumulate(&f, &a);
         }
     } else {
+        /* Retail reuses the ray-direction slot for the rear force direction when airborne. */
+        BrVector3Copy(&v136, &ray_dir);
         pCar->max_force_front = 0.f;
         pCar->max_force_rear = 0.f;
         if (gLast_car_to_skid[0] == pCar) {
@@ -8158,13 +8417,19 @@ steer_centre:
             DRS3StopSound(gSkid_tag[1]);
         }
     }
+#ifndef CARPOCALYPSE2_MATCHING
+    C2_CF("cf-sum", pCar, B.v[0], B.v[1], B.v[2], f.v[0], f.v[1], f.v[2], force[0], force[1], force[2], force[3]);
+#endif
     pCar->number_of_wheels_on_ground = normnum;
     BrMatrix34ApplyV(&b, &B, mat);
     BrVector3Scale(&rightplane, &f, pDt);
     PhysicsObjectApplyTorque(pCar->collision_info, &rightplane);
     BrVector3Scale(&rightplane, &b, pDt / (pCar->collision_info->M * WORLD_SCALE));
+#ifndef CARPOCALYPSE2_MATCHING
+    C2_CF("cf-applied", pCar, pCar->collision_info->v.v[0], pCar->collision_info->v.v[1], pCar->collision_info->v.v[2], pCar->collision_info->omega.v[0], pCar->collision_info->omega.v[1], pCar->collision_info->omega.v[2], rightplane.v[0], rightplane.v[1], rightplane.v[2]);
+#endif
     BrVector3Accumulate(&pCar->collision_info->v, &rightplane);
-    if (pCar->speed < 0.0001f
+    if (BrVector3LengthSquared(&pCar->collision_info->v) < 0.1f
         && ((!pCar->keys.acc && pCar->joystick.acc <= 0) || !pCar->gear)
         && !pCar->keys.dec
         && pCar->joystick.dec <= 0
@@ -8193,7 +8458,13 @@ steer_centre:
     if (stop_timer > 1.f) {
         stop_timer = 100.f;
     }
+#ifndef CARPOCALYPSE2_MATCHING
+    C2_CF("cf-pre-drag", pCar, pCar->collision_info->v.v[0], pCar->collision_info->v.v[1], pCar->collision_info->v.v[2], pCar->collision_info->omega.v[0], pCar->collision_info->omega.v[1], pCar->collision_info->omega.v[2]);
+#endif
     AddDrag(pCar, (tPhysics_object*)pCar->collision_info, pDt);
+#ifndef CARPOCALYPSE2_MATCHING
+    C2_CF("cf-drag", pCar, pCar->collision_info->v.v[0], pCar->collision_info->v.v[1], pCar->collision_info->v.v[2], pCar->collision_info->omega.v[0], pCar->collision_info->omega.v[1], pCar->collision_info->omega.v[2], pCar->collision_info->water_depth_factor);
+#endif
     if (pCar->driver >= eDriver_net_human) {
         pCar->acc_force = -(v136.v[2] * force[0]) - v136.v[2] * force[1];
     }
@@ -8238,7 +8509,8 @@ void C2_HOOK_FASTCALL SkidNoise(tCar_spec* pCar, int pSide, br_scalar pV, int pM
     BrVector3InvScale(&world_pos, &world_pos, WORLD_SCALE);
     if (!DRS3SoundStillPlaying(gSkid_tag[i])
             || (pCar != NULL && pCar->driver == eDriver_local_human && gLast_car_to_skid[i] != pCar)) {
-        gSkid_tag[i] = DRS3StartSound3D(gXXX_outlet,
+        C2_SOUND_RANDOM(1);
+        gSkid_tag[i] = DRS3StartSound3D(gCar_outlet,
             IRandomBetween(0, 4) + 9000,
             &world_pos,
             &pCar->vel,
@@ -8246,6 +8518,7 @@ void C2_HOOK_FASTCALL SkidNoise(tCar_spec* pCar, int pSide, br_scalar pV, int pM
             last_skid_vol[i],
             IRandomBetween(49152, 81920),
             0x10000);
+        C2_SOUND_RANDOM(0);
         gLast_car_to_skid[i] = pCar;
     }
     if (gCurrent_race.material_modifiers[pMaterial_index].smoke_type == 1) {
@@ -8282,9 +8555,11 @@ void C2_HOOK_FASTCALL CrashNoise(const br_vector3* pImpact_velocity, const br_ve
             zero.v[0] = 0.0f;
             zero.v[1] = 0.0f;
             zero.v[2] = 0.0f;
-            gCrash_noise_tag = DRS3StartSound3D(gXXX_outlet,
+            C2_SOUND_RANDOM(1);
+            gCrash_noise_tag = DRS3StartSound3D(gCar_outlet,
                 gCrash_noise_sound_ids[IRandomBetween(0, 4)], pPosition, &zero, 1, volume,
                 IRandomBetween(0xc000, 0x14000), 0x10000);
+            C2_SOUND_RANDOM(0);
         }
     }
 }

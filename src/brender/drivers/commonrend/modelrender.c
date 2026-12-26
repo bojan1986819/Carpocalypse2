@@ -1,3 +1,6 @@
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 #include <stdlib.h>
 #include "brassert.h"
 #include "drv.h"
@@ -7,10 +10,11 @@
 #include "video.h"
 #include "sbuffer.h"
 #include <string.h>
+#include <stddef.h>
 #if defined(__vita__) && defined(BREND_DRIVER_GL)
 #include "../../../carma2/platform/sdl3/vita_perf.h"
-#define VPB(x) do { if (C2VitaPerfDetail) C2VitaPerfBegin(x); else C2VitaPhasePush(x); } while (0)
-#define VPE(x) do { if (C2VitaPerfDetail) C2VitaPerfEnd(x); else C2VitaPhasePop(); } while (0)
+#define VPB(x) do { if (!C2VitaMJGLWorker) { if (C2VitaPerfDetail) C2VitaPerfBegin(x); else C2VitaPhasePush(x); } } while (0)
+#define VPE(x) do { if (!C2VitaMJGLWorker) { if (C2VitaPerfDetail) C2VitaPerfEnd(x); else C2VitaPhasePop(); } } while (0)
 #else
 #define VPB(x) ((void)0)
 #define VPE(x) ((void)0)
@@ -23,6 +27,14 @@
  * transparent pass) and every frame swap (vitaGL recycles its transient memory) clears
  * gGLModelUboValid. */
 static shader_data_model gGLModelUboLast;
+/* The block being built, kept from group to group: the groups of one model share its matrices (the first
+ * MODEL_MATRICES bytes), which are then neither copied nor compared with the uploaded block again. */
+static shader_data_model gGLModel;
+#define MODEL_MATRICES offsetof(shader_data_model, map_transform)
+static int gGLModelReverses;        /* mvp_reverses_winding of its matrices */
+static int gGLModelMatricesValid;
+static int gGLModelMatricesInUbo;   /* gGLModelUboLast has the same matrices */
+extern int C2VitaMicro;
 int gGLModelUboValid;
 /* whether the last StoredGLRenderGroup drew its group itself, as the last GL draw (gstored.c reuses
  * that draw's state for a following group that differs only in its texture) */
@@ -75,16 +87,19 @@ void StoredSDL3GPURENDRenderGroup(br_geometry_stored* self, br_renderer* rendere
     HVIDEO hVideo = &screen->asFront.video;
     br_renderer_state_stored* stored = groupinfo->stored;
     br_renderer_state_stored* default_state = groupinfo->default_state;
-    shader_data_model model = {0};
-
 #if defined(__vita__) && defined(BREND_DRIVER_GL)
+#define block gGLModel
+    int same_matrices;
     gGLGroupDrawnDirect = 0;
-    C2VitaPerfCount(C2VPC_GROUPS);
+    C2VitaPerfGLCount(C2VPC_GROUPS);
     {
         extern const char* gDebug_render_model_name;
-        extern void C2VitaDrawProfile(const char* pModel_name);
-        C2VitaDrawProfile(gDebug_render_model_name);
+        extern void C2VitaDrawProfile(const char* pModel_name, unsigned pTriangles);
+        if (!C2VitaMJGLWorker) C2VitaDrawProfile(gDebug_render_model_name, groupinfo->count / 3);
     }
+#endif
+#if !(defined(__vita__) && defined(BREND_DRIVER_GL))
+    shader_data_model block = {0};
 #endif
     /* 1. Update the per-model cache (matrices and lights). */
     VPB(C2VP_G_UPDATEMODEL);
@@ -92,13 +107,38 @@ void StoredSDL3GPURENDRenderGroup(br_geometry_stored* self, br_renderer* rendere
     VPE(C2VP_G_UPDATEMODEL);
 
     /* 2. Copy matrices into the model UBO. */
-    model.projection_brender = cache->model.p_br;
-    model.projection = cache->model.p;
-    model.model_view = cache->model.mv;
-    model.mvp = cache->model.mvp;
-    model.normal_matrix = cache->model.normal;
-    model.environment_matrix = cache->model.environment;
-    model.eye_m = cache->model.eye_m;
+    VPB(C2VP_G_STATECOPY);
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    /* everything else in the block's matrix part follows from these three */
+    same_matrices = gGLModelMatricesValid
+        && memcmp(&block.model_view, &cache->model.mv, sizeof(cache->model.mv)) == 0
+        && memcmp(&block.projection, &cache->model.p, sizeof(cache->model.p)) == 0
+        && memcmp(&block.environment_matrix, &cache->model.environment, sizeof(cache->model.environment)) == 0;
+    memset((char*)&block + MODEL_MATRICES, 0, sizeof(block) - MODEL_MATRICES);
+    if (!same_matrices) {
+        gGLModelMatricesInUbo = 0;
+        gGLModelMatricesValid = 1;
+#endif
+    block.projection_brender = cache->model.p_br;
+    block.projection = cache->model.p;
+    block.model_view = cache->model.mv;
+    block.mvp = cache->model.mvp;
+    block.normal_matrix = cache->model.normal;
+    block.environment_matrix = cache->model.environment;
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+        gGLModelReverses = mvp_reverses_winding(&block.mvp);
+    }
+#endif
+    block.eye_m = cache->model.eye_m;
+    VPE(C2VP_G_STATECOPY);
+
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    /* fixed blended geometry: a group with no item in view needs no state at all */
+    if (self->vita_items != NULL && self->gl_primitive == GL_TRIANGLES
+            && !GLTransparentItemsAnyVisible(self, (int)(groupinfo - self->groups), &block)) {
+        return;
+    }
+#endif
 
     /* 3. Resolve the group's material state into state.current. The matrix in
      * state.current is left untouched so deferred (order-table) renders keep
@@ -116,7 +156,7 @@ void StoredSDL3GPURENDRenderGroup(br_geometry_stored* self, br_renderer* rendere
 
     /* 4. The vertex shader adds clear_colour to every lit model when no direct
      * light exists; the game driver leaves it black. */
-    BrVector4Set(&model.clear_colour, 0.0f, 0.0f, 0.0f, 0.0f);
+    BrVector4Set(&block.clear_colour, 0.0f, 0.0f, 0.0f, 0.0f);
 
 #if defined(BREND_DRIVER_GL)
     {
@@ -150,12 +190,16 @@ void StoredSDL3GPURENDRenderGroup(br_geometry_stored* self, br_renderer* rendere
          * software renderer did); it was resolved above but never reached GL, so every face
          * was rasterised two-sided. */
         StoredGLApplyProperties(hVideo, renderer->state.current,
-            MASK_STATE_PRIMITIVE | MASK_STATE_SURFACE | MASK_STATE_CULL, &model, default_tex);
-        glFrontFace(mvp_reverses_winding(&model.mvp) ? C2_GL_FRONT_REVERSED : C2_GL_FRONT);
+            MASK_STATE_PRIMITIVE | MASK_STATE_SURFACE | MASK_STATE_CULL, &block, default_tex);
+#ifdef __vita__
+        glFrontFace(gGLModelReverses ? C2_GL_FRONT_REVERSED : C2_GL_FRONT);
+#else
+        glFrontFace(mvp_reverses_winding(&block.mvp) ? C2_GL_FRONT_REVERSED : C2_GL_FRONT);
+#endif
         VPE(C2VP_G_PROPS);
         { static int skip = -1; /* port debug: C2_GL_SKIPUNTEX=1 skips untextured draws */
             if (skip < 0) { const char* e = getenv("C2_GL_SKIPUNTEX"); skip = e != NULL && e[0] == '1'; }
-            if (skip && model.disable_texture) { glBindVertexArray(0); return; }
+            if (skip && block.disable_texture) { glBindVertexArray(0); return; }
         }
         /* BrSetScreenZOffset (C2 custsupt): softrend adds gScreenZOffset to every screen z, in units
          * of the 16-bit depth buffer. Car shadows (drawn before the track at offset 2) and other
@@ -165,7 +209,8 @@ void StoredSDL3GPURENDRenderGroup(br_geometry_stored* self, br_renderer* rendere
         /* Vita: the GXM depth bias behind glPolygonOffset works in units of the 32-bit float depth
          * buffer and pulled the car shadows (re-drawn ground faces) far in front of the cars, hiding
          * their wheels and underside. Apply the softrend offset itself: N steps of a 16-bit buffer. */
-        model.depth_bias = gScreenZOffset * (2.f / 65535.f);
+        block.depth_bias = (C2VitaModelJobsEnabled == 4 && C2VitaMJGLWorker
+            ? C2VitaMJWorkerDepthOffset : gScreenZOffset) * (2.f / 65535.f);
         glDisable(GL_POLYGON_OFFSET_FILL);
 #else
         if (gScreenZOffset != 0.f) {
@@ -178,11 +223,82 @@ void StoredSDL3GPURENDRenderGroup(br_geometry_stored* self, br_renderer* rendere
         /* A forced foreground draw must remain after the pending alpha surfaces. */
         if (renderer->state.current->surface.force_front) GLFlushTransparent(renderer);
         br_boolean queued = BR_FALSE;
+#ifdef __vita__
+        if (self->vita_items != NULL && self->gl_primitive == GL_TRIANGLES) {
+            /* fixed blended geometry (the merged track's): its items are queued, or drawn, from
+             * these buffers */
+            int group_index = (int)(groupinfo - self->groups);
+            if (self->vita_pending_refresh) {
+                StoredGLApplyRefresh(self);
+                glBindVertexArray(self->gl_vao);
+            }
+            if (!GLQueueTransparentItems(renderer, self, group_index, groupinfo, &block)) {
+                glBufferData(GL_UNIFORM_BUFFER, sizeof(block), &block, GL_STREAM_DRAW);
+                gGLModelUboLast = block;
+                gGLModelUboValid = 1;
+                gGLModelMatricesInUbo = 1;
+                GLDrawTransparentItems(self, group_index, groupinfo);
+            }
+            queued = BR_TRUE;
+        } else
+#endif
         if (self->gl_primitive == GL_TRIANGLES) {
             VPB(C2VP_G_TRANSP);
-            queued = GLQueueTransparent(renderer, groupinfo->group, &model);
+#ifdef __vita__
+            C2VitaMJPhaseSet(C2MJ_PHASE_TRANSPARENT);
+#endif
+            queued = GLQueueTransparent(renderer, self, groupinfo->group, &block);
+#ifdef __vita__
+            C2VitaMJPhaseSet(C2MJ_PHASE_DRAW);
+#endif
             VPE(C2VP_G_TRANSP);
         }
+#ifdef __vita__
+        if (C2VitaMicro > 0 && !queued && self->gl_primitive == GL_TRIANGLES && groupinfo->count < 200
+                && renderer->state.current->prim.colour_map != NULL && !self->vita_pending_refresh) {
+            /* C2_TEST_SLOW=1: what each step of a group's draw costs, by repetition (one group, once) */
+            extern unsigned long long C2VitaGLTicksNS(void);
+            extern void C2VitaLog(const char* format, ...);
+            extern int C2VitaGLFastTextureDraw(GLuint pTexture, GLsizei pCount, const void* pOffset);
+            static shader_data_model other;
+            unsigned long long t[12];
+            int n;
+            C2VitaMicro--;
+            t[0] = C2VitaGLTicksNS();
+            for (n = 0; n < 1000; n++) BREND_FN(State, UpdateModel)(cache, &renderer->state.current->matrix);
+            t[1] = C2VitaGLTicksNS();
+            for (n = 0; n < 1000; n++) {
+                shader_data_model m = {0};
+                m.projection_brender = cache->model.p_br; m.projection = cache->model.p; m.model_view = cache->model.mv;
+                m.mvp = cache->model.mvp; m.normal_matrix = cache->model.normal; m.environment_matrix = cache->model.environment;
+                m.eye_m = cache->model.eye_m;
+                other = m;
+                __asm__ volatile("" ::: "memory");
+            }
+            t[2] = C2VitaGLTicksNS();
+            for (n = 0; n < 1000; n++) if (stored) BREND_FN(State, Copy)(renderer->state.current, &stored->state, MASK_STATE_SURFACE | MASK_STATE_PRIMITIVE | MASK_STATE_CULL);
+            t[3] = C2VitaGLTicksNS();
+            for (n = 0; n < 1000; n++) StoredGLApplyProperties(hVideo, renderer->state.current, MASK_STATE_PRIMITIVE | MASK_STATE_SURFACE | MASK_STATE_CULL, &block, default_tex);
+            t[4] = C2VitaGLTicksNS();
+            for (n = 0; n < 1000; n++) { glFrontFace(mvp_reverses_winding(&block.mvp) ? C2_GL_FRONT_REVERSED : C2_GL_FRONT); glBindVertexArray(self->gl_vao); glDisable(GL_POLYGON_OFFSET_FILL); }
+            t[5] = C2VitaGLTicksNS();
+            for (n = 0; n < 1000; n++) GLQueueTransparent(renderer, self, groupinfo->group, &block);
+            t[6] = C2VitaGLTicksNS();
+            other = block;
+            for (n = 0; n < 1000; n++) if (memcmp(&other, &block, sizeof(block)) != 0) C2VitaMicro++;
+            t[7] = C2VitaGLTicksNS();
+            for (n = 0; n < 200; n++) glBufferData(GL_UNIFORM_BUFFER, sizeof(block), &block, GL_STREAM_DRAW);
+            t[8] = C2VitaGLTicksNS();
+            for (n = 0; n < 200; n++) glDrawElements(self->gl_primitive, groupinfo->count, GL_UNSIGNED_SHORT, groupinfo->offset);
+            t[9] = C2VitaGLTicksNS();
+            for (n = 0; n < 200; n++) C2VitaGLFastTextureDraw(BufferStoredGLGetTexture(renderer->state.current->prim.colour_map), groupinfo->count, groupinfo->offset);
+            t[10] = C2VitaGLTicksNS();
+            C2VitaLog("MICRO us each: updatemodel_same=%.2f modelblock=%.2f statecopy=%.2f properties=%.2f winding_vao=%.2f transp_check=%.2f memcmp=%.2f ubo_upload=%.2f draw=%.2f fast_draw=%.2f indices=%d\n",
+                (t[1]-t[0])/1e6, (t[2]-t[1])/1e6, (t[3]-t[2])/1e6, (t[4]-t[3])/1e6, (t[5]-t[4])/1e6, (t[6]-t[5])/1e6, (t[7]-t[6])/1e6,
+                (t[8]-t[7])/2e5, (t[9]-t[8])/2e5, (t[10]-t[9])/2e5, (int)groupinfo->count);
+            gGLModelUboValid = 0;
+        }
+#endif
         if (!queued) {
 #ifdef __vita__
             if (self->vita_pending_refresh) { /* changed model, first draw from its buffers */
@@ -195,14 +311,17 @@ void StoredSDL3GPURENDRenderGroup(br_geometry_stored* self, br_renderer* rendere
             VPB(C2VP_G_UBO);
             static int ubo_skip = -1; /* test: C2_TEST_NOUBOSKIP uploads every time */
             if (ubo_skip < 0) ubo_skip = getenv("C2_TEST_NOUBOSKIP") == NULL;
-            if (!C2VitaABFeature("uboskip", ubo_skip) || !gGLModelUboValid || memcmp(&gGLModelUboLast, &model, sizeof(model)) != 0) {
-                glBufferData(GL_UNIFORM_BUFFER, sizeof(model), &model, GL_STREAM_DRAW);
-                gGLModelUboLast = model;
+            if (!C2VitaABFeature("uboskip", ubo_skip) || !gGLModelUboValid || !gGLModelMatricesInUbo
+                    || memcmp((char*)&gGLModelUboLast + MODEL_MATRICES, (char*)&block + MODEL_MATRICES, sizeof(block) - MODEL_MATRICES) != 0) {
+                glBufferData(GL_UNIFORM_BUFFER, sizeof(block), &block, GL_STREAM_DRAW);
+                /* the matrix part of gGLModelUboLast is not kept: gGLModelMatricesInUbo says it is gGLModel's */
+                memcpy((char*)&gGLModelUboLast + MODEL_MATRICES, (char*)&block + MODEL_MATRICES, sizeof(block) - MODEL_MATRICES);
+                gGLModelMatricesInUbo = 1;
                 gGLModelUboValid = 1;
             }
             VPE(C2VP_G_UBO);
 #else
-            glBufferData(GL_UNIFORM_BUFFER, sizeof(model), &model, GL_STATIC_DRAW);
+            glBufferData(GL_UNIFORM_BUFFER, sizeof(block), &block, GL_STATIC_DRAW);
 #endif
             VPB(C2VP_G_DRAW);
             glDrawElements(self->gl_primitive, groupinfo->count, GL_UNSIGNED_SHORT, groupinfo->offset);
@@ -219,7 +338,7 @@ void StoredSDL3GPURENDRenderGroup(br_geometry_stored* self, br_renderer* rendere
         SDL_GPUSampler* sampler = NULL;
 
         StoredSDL3GPURENDApplyProperties(hVideo, renderer->state.current,
-            MASK_STATE_PRIMITIVE | MASK_STATE_SURFACE, &model, NULL, &texture, &sampler);
+            MASK_STATE_PRIMITIVE | MASK_STATE_SURFACE, &block, NULL, &texture, &sampler);
 
         br_boolean blending_on = (renderer->state.current->prim.flags & PRIMF_BLEND) ||
             (renderer->state.current->prim.colour_map != NULL && renderer->state.current->prim.colour_map->blended);
@@ -267,7 +386,7 @@ void StoredSDL3GPURENDRenderGroup(br_geometry_stored* self, br_renderer* rendere
             }
         }
 
-        SDL3GPUREND_PushModel(hVideo, &model, sizeof(model));
+        SDL3GPUREND_PushModel(hVideo, &block, sizeof(block));
 
         SDL3_DrawGPUIndexedPrimitives(hVideo->currentPass, groupinfo->count, 1,
             groupinfo->offset / sizeof(br_uint_16), 0, 0);
@@ -352,3 +471,6 @@ void StoredSDL3GPURENDRenderGroup(br_geometry_stored* self, br_renderer* rendere
     renderer->scene_stats.triangles_drawn_count += groupinfo->group->nfaces;
     renderer->scene_stats.vertices_rendered_count += groupinfo->group->nfaces * 3;
 }
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+#undef block
+#endif

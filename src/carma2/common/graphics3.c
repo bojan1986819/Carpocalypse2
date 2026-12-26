@@ -16,7 +16,7 @@
 #include <limits.h>
 #include <string.h>
 // GLOBAL: CARMA2_HW 0x00655dfc
-int gMini_map_visible = 2;
+int gMini_map_visible = 1;
 
 // GLOBAL: CARMA2_HW 0x0074a780
 tCar_icon gCar_icons[128];
@@ -262,11 +262,31 @@ void C2_HOOK_FASTCALL InitMap(void) {
     }
     gINT_0074abd4 = gHeadup_map_w / 2 - gMini_map_x + gHeadup_map_x;
     gINT_0074abd0 = gHeadup_map_h / 2 - gMini_map_y + gHeadup_map_y;
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    /* port: called every frame, the same pixelmap is set up again */
+    {
+        extern int GLBackResub(br_pixelmap* pm, br_pixelmap* parent, br_rectangle* rect);
+        br_rectangle rect;
+
+        rect.x = gMini_map_x;
+        rect.y = gMini_map_y;
+        rect.w = gHeadup_map_w - (gHeadup_map_w + 8) / 8 + 8;
+        rect.h = gHeadup_map_h - gHeadup_map_h / 8;
+        if (gMini_map != NULL && !GLBackResub(gMini_map, gBack_screen, &rect)) {
+            BrPixelmapFree(gMini_map);
+            gMini_map = NULL;
+        }
+    }
+    gINT_00655f04 = gHeadup_map_x;
+    gINT_00655f08 = gHeadup_map_y;
+    if (gMini_map == NULL)
+#else
     if (gMini_map != NULL) {
         BrPixelmapFree(gMini_map);
     }
     gINT_00655f04 = gHeadup_map_x;
     gINT_00655f08 = gHeadup_map_y;
+#endif
     gMini_map = DRPixelmapAllocateSub(gBack_screen,
         gMini_map_x,
         gMini_map_y,

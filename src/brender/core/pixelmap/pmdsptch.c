@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 #include "pmdsptch.h"
 
 #include "gencopy.h"
@@ -28,6 +31,9 @@ br_pixelmap* C2_HOOK_CDECL BrPixelmapAllocateSub(br_pixelmap* src, br_int_32 x, 
 
 // FUNCTION: CARMA2_HW 0x00537dc0
 void C2_HOOK_CDECL BrPixelmapFree(br_pixelmap* src) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: drain before mutation/destruction */
+#endif
 
     CheckDispatch((br_device_pixelmap*)src);
     if (BrDevLastBeginQuery() == src) {

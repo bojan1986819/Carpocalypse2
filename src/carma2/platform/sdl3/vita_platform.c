@@ -11,6 +11,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/io/dirent.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <string.h>
@@ -48,6 +49,29 @@ static void log_write_now(const char* text, int length) {
     }
     log_write_ns += (sceKernelGetProcessTimeWide() - start) * 1000ull;
 }
+/* The game's diagnostics (dr_dprintf, DIAGNOST.TXT) go the same way: its 2-second flushes were synchronous card
+ * writes of some 20 ms in the middle of a collision, a dropped frame each. Lines are lost rather than waited for. */
+#define DIAG_RING_BYTES (128 * 1024)
+static char diag_ring[DIAG_RING_BYTES];
+static unsigned diag_head, diag_tail, diag_lost;
+static SceUID diag_fd = -1;
+static void diag_drain(void) {
+    static char chunk[16384];
+    for (;;) {
+        unsigned count, at, first;
+        sceKernelLockLwMutex(&log_ring_mutex, 1, NULL);
+        count = diag_head - diag_tail;
+        if (count > sizeof(chunk)) count = sizeof(chunk);
+        at = diag_tail % DIAG_RING_BYTES;
+        first = count < DIAG_RING_BYTES - at ? count : DIAG_RING_BYTES - at;
+        memcpy(chunk, diag_ring + at, first);
+        memcpy(chunk + first, diag_ring, count - first);
+        diag_tail += count;
+        sceKernelUnlockLwMutex(&log_ring_mutex, 1);
+        if (count == 0) return;
+        if (diag_fd >= 0) sceIoWrite(diag_fd, chunk, count);
+    }
+}
 /* Writes out what the ring holds; the caller holds log_io_mutex, so chunks stay in order. */
 static void log_drain(void) {
     static char chunk[16384];
@@ -62,13 +86,18 @@ static void log_drain(void) {
         memcpy(chunk + first, log_ring, count - first);
         log_tail += count;
         sceKernelUnlockLwMutex(&log_ring_mutex, 1);
-        if (count == 0) return;
+        if (count == 0) {
+            diag_drain();
+            return;
+        }
         if (boot_log_fd >= 0) log_write_now(chunk, (int)count);
     }
 }
 static int log_writer_thread(SceSize args, void* argp) {
+    extern void C2VitaBackgroundThread(void);
     (void)args;
     (void)argp;
+    C2VitaBackgroundThread();
     for (;;) {
         sceKernelWaitSema(log_sema, 1, NULL);
         /* a card write costs ~7 ms whatever its size and holds up the game's reads: collect half a
@@ -111,6 +140,30 @@ static void log_write(const char* text, int length) {
     memcpy(log_ring + at, text, first);
     memcpy(log_ring, text + first, length - first);
     log_head += length;
+    sceKernelUnlockLwMutex(&log_ring_mutex, 1);
+    sceKernelSignalSema(log_sema, 1);
+}
+int C2VitaDiagOpen(const char* path) {
+    if (diag_fd < 0) diag_fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    return diag_fd >= 0;
+}
+void C2VitaDiagWrite(const char* text, int length) {
+    unsigned at, first;
+    if (diag_fd < 0 || length <= 0) return;
+    if (!log_async) {
+        sceIoWrite(diag_fd, text, length);
+        return;
+    }
+    sceKernelLockLwMutex(&log_ring_mutex, 1, NULL);
+    if (diag_head - diag_tail + (unsigned)length > DIAG_RING_BYTES) {
+        diag_lost++;
+    } else {
+        at = diag_head % DIAG_RING_BYTES;
+        first = (unsigned)length < DIAG_RING_BYTES - at ? (unsigned)length : DIAG_RING_BYTES - at;
+        memcpy(diag_ring + at, text, first);
+        memcpy(diag_ring, text + first, length - first);
+        diag_head += length;
+    }
     sceKernelUnlockLwMutex(&log_ring_mutex, 1);
     sceKernelSignalSema(log_sema, 1);
 }
@@ -210,11 +263,13 @@ static int test_ctx_probe_thread(SceSize args, void* argp) {
     }
     return 0;
 }
+void C2VitaTestQuitCheck(void);
 static int test_awake_thread(SceSize args, void* argp) {
     (void)args;
     (void)argp;
     for (;;) {
         sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+        C2VitaTestQuitCheck(); /* from this thread too: menus and result screens may not present frames */
         sceKernelDelayThread(1000000);
     }
     return 0;
@@ -271,14 +326,118 @@ static void load_test_env(void) {
     }
 }
 
+/* The work on three cores and the load-dependent detail are on; TESTENV.TXT still overrides each of them (0 = off), and an
+ * empty MULTICORE.OFF turns them all off without a computer. */
+static void multicore_defaults(void) {
+    FILE* f = fopen("ux0:/data/c2port/MULTICORE.OFF", "rb");
+    if (f != NULL) {
+        fclose(f);
+        C2VitaLog("VITA MULTICORE off: MULTICORE.OFF\n");
+        return;
+    }
+    setenv("C2_TEST_MODELJOBS", "4", 0);
+    setenv("C2_TEST_HUDJOB", "1", 0);
+    setenv("C2_TEST_PAIRJOBS", "1", 0);
+    setenv("C2_TEST_ADAPT", "1", 0);
+    C2VitaLog("VITA MULTICORE on\n");
+}
+
+/* The benchmark (C2_TEST_BENCH) ends the run itself. */
+void C2VitaTestQuitNow(void) { test_quit_ms = 1; }
+
 /* C2_TEST_QUIT=<seconds since start>: write the logs and leave, so a remote run ends by itself. */
 void C2VitaTestQuitCheck(void) {
-    if (test_quit_ms != 0 && SDL_GetTicks() >= test_quit_ms) {
+    static volatile int quitting;
+    if (test_quit_ms != 0 && SDL_GetTicks() >= test_quit_ms && !quitting) {
+        quitting = 1;
         C2VitaLog("TEST QUIT after %llu ms\n", (unsigned long long)SDL_GetTicks());
         C2VitaLogFlush();
         sceIoClose(boot_log_fd);
         boot_log_fd = -1;
         sceKernelExitProcess(0);
+    }
+}
+
+/* Session log archive: the last 8 sessions' DIAGNOST.TXT / VITA_BOOT.LOG are kept in ux0:/data/c2port/LOGS/ as
+ * DIAGNOST_<yyyymmdd_hhmmss>.TXT and VITA_BOOT_<yyyymmdd_hhmmss>.LOG (stamp = creation time of the old boot log,
+ * i.e. the session start). Empty files are not archived and do not use up a slot. */
+#define C2V_LOGS_DIR "ux0:/data/c2port/LOGS"
+#define C2V_LOGS_KEEP 8
+static int copy_file(const char* from, const char* to) {
+    static char buffer[16384];
+    SceUID in = sceIoOpen(from, SCE_O_RDONLY, 0), out;
+    int got, total = 0;
+    if (in < 0) return -1;
+    out = sceIoOpen(to, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (out < 0) { sceIoClose(in); return -1; }
+    while ((got = sceIoRead(in, buffer, sizeof(buffer))) > 0) {
+        if (sceIoWrite(out, buffer, got) != got) { total = -1; break; }
+        total += got;
+    }
+    sceIoClose(in);
+    sceIoClose(out);
+    return total;
+}
+/* A remote test run (vitacompanion TESTENV.TXT) logs "TESTENV C2_TEST_..." lines at startup. Such a
+ * session is not archived, so tests do not push real play sessions out of LOGS. */
+static int old_log_is_test_run(void) {
+    static char head[32768];
+    SceUID in = sceIoOpen("ux0:/data/c2port/VITA_BOOT.LOG", SCE_O_RDONLY, 0);
+    int got, test;
+    if (in < 0) return 0;
+    got = sceIoRead(in, head, sizeof(head) - 1);
+    sceIoClose(in);
+    if (got <= 0) return 0;
+    head[got] = '\0';
+    test = strstr(head, "TESTENV C2_TEST_") != NULL;
+    return test;
+}
+static void archive_old_logs(void) {
+    SceIoStat info;
+    char stamp[24], from[96], to[160];
+    SceUID dir;
+    SceIoDirent entry;
+    static char stamps[64][20];
+    int count = 0, i, j;
+    const SceDateTime* t;
+    sceIoMkdir(C2V_LOGS_DIR, 0777);
+    memset(&info, 0, sizeof(info));
+    if (sceIoGetstat("ux0:/data/c2port/VITA_BOOT.LOG", &info) >= 0 && info.st_size > 0 && !old_log_is_test_run()) {
+        t = info.st_ctime.year >= 2000 ? &info.st_ctime : &info.st_mtime;
+        snprintf(stamp, sizeof(stamp), "%04u%02u%02u_%02u%02u%02u", (unsigned)t->year, (unsigned)t->month, (unsigned)t->day,
+            (unsigned)t->hour, (unsigned)t->minute, (unsigned)t->second);
+        snprintf(to, sizeof(to), C2V_LOGS_DIR "/VITA_BOOT_%s.LOG", stamp);
+        copy_file("ux0:/data/c2port/VITA_BOOT.LOG", to);
+        memset(&info, 0, sizeof(info));
+        if (sceIoGetstat("ux0:/data/c2port/DIAGNOST.TXT", &info) >= 0 && info.st_size > 0) {
+            snprintf(to, sizeof(to), C2V_LOGS_DIR "/DIAGNOST_%s.TXT", stamp);
+            copy_file("ux0:/data/c2port/DIAGNOST.TXT", to);
+        }
+    }
+    /* keep the newest C2V_LOGS_KEEP stamps */
+    dir = sceIoDopen(C2V_LOGS_DIR);
+    if (dir < 0) return;
+    memset(&entry, 0, sizeof(entry));
+    while (sceIoDread(dir, &entry) > 0 && count < 64) {
+        const char* n = entry.d_name;
+        const char* st = strncmp(n, "VITA_BOOT_", 10) == 0 ? n + 10 : strncmp(n, "DIAGNOST_", 9) == 0 ? n + 9 : NULL;
+        if (st != NULL && strlen(st) >= 15) {
+            for (i = 0; i < count && strncmp(stamps[i], st, 15) != 0; i++) {}
+            if (i == count) { memcpy(stamps[count], st, 15); stamps[count][15] = '\0'; count++; }
+        }
+        memset(&entry, 0, sizeof(entry));
+    }
+    sceIoDclose(dir);
+    for (i = 0; i < count; i++) { /* sort descending */
+        for (j = i + 1; j < count; j++) {
+            if (strcmp(stamps[j], stamps[i]) > 0) { char tmp[20]; strcpy(tmp, stamps[i]); strcpy(stamps[i], stamps[j]); strcpy(stamps[j], tmp); }
+        }
+    }
+    for (i = C2V_LOGS_KEEP; i < count; i++) {
+        snprintf(from, sizeof(from), C2V_LOGS_DIR "/VITA_BOOT_%s.LOG", stamps[i]);
+        sceIoRemove(from);
+        snprintf(from, sizeof(from), C2V_LOGS_DIR "/DIAGNOST_%s.TXT", stamps[i]);
+        sceIoRemove(from);
     }
 }
 
@@ -291,15 +450,16 @@ int C2VitaOpenBootLog(void) {
     void* allocation;
     int written;
 #ifdef C2_VITA_UNCAPPED
-    static const char heading[] = "C2 Vita startup diagnostic v1.1 UNCAPPED; native boot log\n";
+    static const char heading[] = "C2 Vita startup diagnostic v1.2 UNCAPPED; native boot log\n";
 #else
-    static const char heading[] = "C2 Vita startup diagnostic v1.1; native boot log\n";
+    static const char heading[] = "C2 Vita startup diagnostic v1.2; native boot log\n";
 #endif
     if (boot_log_ready) return 1;
     mkdir_data = sceIoMkdir("ux0:/data", 0777);
     mkdir_game = sceIoMkdir("ux0:/data/c2port", 0777);
     memset(&info, 0, sizeof(info));
     stat_result = sceIoGetstat("ux0:/data/c2port", &info);
+    archive_old_logs();
     /* Keep the previous run's log: a quick relaunch must not erase a long test run. */
     sceIoRemove("ux0:/data/c2port/VITA_BOOT.PREV.LOG");
     sceIoRename("ux0:/data/c2port/VITA_BOOT.LOG", "ux0:/data/c2port/VITA_BOOT.PREV.LOG");
@@ -365,6 +525,7 @@ int C2VitaOpenBootLog(void) {
     fclose(probe);
     C2VitaLog("Native file I/O and C runtime file I/O OK\n");
     load_test_env();
+    multicore_defaults();
     log_start_writer();
     boot_log_ready = 1;
     return 1;
@@ -545,4 +706,39 @@ int C2VitaPrepareData(void) {
     }
     fclose(f);
     return 1;
+}
+
+/* newlib's memcmp takes some 7 cycles a word; the renderer compares hundreds of KB of state a frame. This one
+ * replaces it program-wide (same result as the standard function). */
+#include <arm_neon.h>
+#include <stdint.h>
+__attribute__((used, optimize("no-tree-loop-distribute-patterns"))) int memcmp(const void* pA, const void* pB, size_t n) {
+    const unsigned char* a = pA;
+    const unsigned char* b = pB;
+    if ((((uintptr_t)a | (uintptr_t)b) & 3) == 0) {
+        while (n >= 64) {
+            uint32x4_t d = vorrq_u32(vorrq_u32(veorq_u32(vld1q_u32((const uint32_t*)a), vld1q_u32((const uint32_t*)b)),
+                                               veorq_u32(vld1q_u32((const uint32_t*)a + 4), vld1q_u32((const uint32_t*)b + 4))),
+                                     vorrq_u32(veorq_u32(vld1q_u32((const uint32_t*)a + 8), vld1q_u32((const uint32_t*)b + 8)),
+                                               veorq_u32(vld1q_u32((const uint32_t*)a + 12), vld1q_u32((const uint32_t*)b + 12))));
+            uint32x2_t r;
+            if (n >= 128) { /* two blocks per NEON-to-ARM move: that move stalls */
+                d = vorrq_u32(d, vorrq_u32(vorrq_u32(veorq_u32(vld1q_u32((const uint32_t*)a + 16), vld1q_u32((const uint32_t*)b + 16)),
+                                                     veorq_u32(vld1q_u32((const uint32_t*)a + 20), vld1q_u32((const uint32_t*)b + 20))),
+                                           vorrq_u32(veorq_u32(vld1q_u32((const uint32_t*)a + 24), vld1q_u32((const uint32_t*)b + 24)),
+                                                     veorq_u32(vld1q_u32((const uint32_t*)a + 28), vld1q_u32((const uint32_t*)b + 28)))));
+            }
+            r = vorr_u32(vget_low_u32(d), vget_high_u32(d));
+            r = vpmax_u32(r, r);
+            if (vget_lane_u32(r, 0) != 0) break; /* the difference is in this block */
+            if (n >= 128) { a += 128; b += 128; n -= 128; }
+            else { a += 64; b += 64; n -= 64; }
+        }
+        while (n >= 4 && *(const uint32_t*)a == *(const uint32_t*)b) { a += 4; b += 4; n -= 4; }
+    }
+    while (n != 0) {
+        if (*a != *b) return *a - *b;
+        a++; b++; n--;
+    }
+    return 0;
 }

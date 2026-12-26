@@ -26,6 +26,48 @@
 #include <float.h>
 #include "c2_math.h"
 #include "utility.h"
+
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+/* The game counts on Visual C++'s rand: 0..32767. newlib's goes up to 0x7fffffff, which doubled the range of
+ * FRandomBetween, threw the sounds' pitch far off and made FUN_00513720 nearly always fail. These two
+ * replace the library's functions in the whole program and give the original's series for a seed. */
+int gC2_sound_random;
+/* test (C2_TEST_CHKALL, C2_TEST_RANDTRACE=a-b): the state of the series, and who took numbers from it */
+int gC2_rand_trace;
+void* gC2_rand_site;
+unsigned gC2_rand_calls;
+static unsigned gC2_rand_state = 1;
+
+unsigned C2RandState(void) {
+    return gC2_rand_state;
+}
+
+static unsigned gC2_sound_rand_state = 1;
+
+int C2SoundRand(void) {
+    gC2_sound_rand_state = gC2_sound_rand_state * 214013u + 2531011u;
+    return (int)((gC2_sound_rand_state >> 16) & 0x7fff);
+}
+
+int rand(void) {
+    if (gC2_sound_random) {
+        return C2SoundRand();
+    }
+    gC2_rand_calls++;
+    if (gC2_rand_trace) {
+        extern void C2VitaLog(const char* format, ...);
+        C2VitaLog("RAND %u site=%p wrap=%p\n", gC2_rand_calls, __builtin_return_address(0), gC2_rand_site);
+        gC2_rand_site = NULL;
+    }
+    gC2_rand_state = gC2_rand_state * 214013u + 2531011u;
+    return (int)((gC2_rand_state >> 16) & 0x7fff);
+}
+
+void srand(unsigned seed) {
+    gC2_rand_state = seed;
+}
+#endif
+
 // GLOBAL: CARMA2_HW 0x006abef4
 extern tU32 gLost_time;
 // GLOBAL: CARMA2_HW 0x006abee0
@@ -85,7 +127,11 @@ void C2_HOOK_FASTCALL StringTransformToLower(char* pStr) {
 // FUNCTION: CARMA2_HW 0x00513720
 int C2_HOOK_FASTCALL FUN_00513720(int pChance, float pScale) {
     int scratch = pChance;
+#if RAND_MAX == 0x7fff
     int random_value = rand();
+#else
+    int random_value = rand() % 0x8000;
+#endif
     float chance = (float)scratch;
 
     scratch = random_value;
@@ -439,6 +485,11 @@ double C2_HOOK_FASTCALL sqr(double pN) {
 int C2_HOOK_FASTCALL IRandomBetween(int pA, int pB) {
     int num;
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (gC2_rand_trace) {
+        gC2_rand_site = __builtin_return_address(0);
+    }
+#endif
 #if RAND_MAX == 0x7fff
     num = (pB + 1 - pA) * rand() / (RAND_MAX + 1) + pA;
     return num;
@@ -466,11 +517,16 @@ int C2_HOOK_FASTCALL IRandomPosNeg(int pN) {
 // FUNCTION: CARMA2_HW 0x005135b0
 float C2_HOOK_STDCALL FRandomBetween(float pA, float pB) {
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (gC2_rand_trace) {
+        gC2_rand_site = __builtin_return_address(0);
+    }
+#endif
 #if RAND_MAX == 0x7fff
     /* The original scales by 1/32768 (-3.0517578125e-05 at 0x58b268), not by 1/RAND_MAX */
     return pA - (float)rand() * (pB - pA) * -3.0517578125e-05f;
 #else
-    return (float)(rand() % 0x10000) * (pB - pA) / (float)(0x7fff + 1) + pA;
+    return (float)(rand() % 0x8000) * (pB - pA) / (float)(0x7fff + 1) + pA;
 #endif
 }
 
@@ -1678,7 +1734,7 @@ void C2_HOOK_FASTCALL ExpandMatrix34(br_matrix34* pMatrix, const tCompressed_mat
     BrVector3Normalise((br_vector3*)pMatrix->m[1], (br_vector3*)pMatrix->m[1]);
     BrVector3Cross((br_vector3*)pMatrix->m[2], (br_vector3*)pMatrix->m[0], (br_vector3*)pMatrix->m[1]);
     BrVector3Normalise((br_vector3*)pMatrix->m[2], (br_vector3*)pMatrix->m[2]);
-    ExpandVector3((br_vector3*)pMatrix->m[3], &pCompressed->p, 300.0f, 300.0f);
+    ExpandVector3((br_vector3*)pMatrix->m[3], &pCompressed->p, -300.0f, 300.0f);
     if (pInactive) {
         BrVector3Set((br_vector3*)pMatrix->m[3],
             pMatrix->m[3][0] + 1000.0f,

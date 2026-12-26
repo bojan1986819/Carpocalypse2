@@ -27,10 +27,17 @@
 #include "carpocalypse2_macros.h"
 #ifdef __vita__
 #include "sdl3/vita_hud.h"
+#include "sdl3/vita_hudjob.h"
+#include "sdl3/vita_helper.h"
+
 #include "sdl3/vita_controls.h"
+#ifndef CARPOCALYPSE2_MATCHING
+#include "sdl3/vita_modeljobs.h"
+#endif
 #endif
 #if defined(__vita__) || defined(C2_GLYPH_BATCH)
 #include "sdl3/vita_text.h"
+#include "sdl3/vita_glyph.h"
 #endif
 #include "c2_math.h"
 #include "displays.h"
@@ -459,6 +466,11 @@ void C2_HOOK_FASTCALL AwardTimeRounded(tU32 pTime) {
 void C2_HOOK_FASTCALL ChangingView(void) {
     tU32 the_time;
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (gProgram_state.new_view != eView_undefined) {
+        C2VitaMJBarrierSite(C2MJ_TRANSITION);
+    }
+#endif
     the_time = PDGetTotalTime() - gProgram_state.view_change_start;
     if (gProgram_state.new_view == eView_undefined) {
         return;
@@ -900,6 +912,9 @@ void C2_HOOK_FASTCALL DoOpponentStatusHeadup(void) {
         (br_scalar)(float)gCurrent_graf_data->field_0x4f8, (br_scalar)(float)-gCurrent_graf_data->field_0x4fc, 0.0f);
     gCar_icons_model_actor->material->colour_map =
         gTexture_maps[gCar_icons[gTarget_lock_car_2->index].index];
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (!C2VitaHUDRecordMaterial(gCar_icons_model_actor->material))
+#endif
     BrMaterialUpdate(gCar_icons_model_actor->material, BR_MATU_COLOURMAP);
     gCar_icons_model_actor->model = gCar_icons[gTarget_lock_car_2->index].model;
     RenderThisHeadup(gCar_icons_model_actor);
@@ -935,6 +950,9 @@ void C2_HOOK_FASTCALL DoOpponentStatusHeadup(void) {
             model->vertices[3].grn = (br_uint_8)rgb;
             model->vertices[3].blu = 0;
         }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+        if (!C2VitaHUDRecordModel(model))
+#endif
         BrModelUpdate(model, BR_MODU_VERTICES);
         RenderThisHeadup(gLit_op_stat_actor);
     }
@@ -1142,6 +1160,158 @@ void C2_HOOK_FASTCALL DoNearestOpponentRelativeheightMarkerStuff(br_pixelmap* pM
     }
 }
 
+#ifndef CARPOCALYPSE2_MATCHING
+/* The part of MapOverlay that only draws into gMap_overlay (main memory): no device pixelmap, no GL. */
+static void PrepareMapImage(void) {
+    br_matrix23 mat23;
+
+    BrMatrix34ApplyP(&gOrigin_map, &gPlayer_car_master_actor->t.t.translate.t,  &gCurrent_race.map_transformation);
+    gOrigin_headup_map.v[0] = gOrigin_map.v[0] - (float)(gINT_0074ab94 / 2);
+    gOrigin_headup_map.v[1] = gOrigin_map.v[1] - (float)(gINT_0074abec / 2);
+    gINT_0068c878 = (int)(gOrigin_headup_map.v[0] + .5);
+    gINT_0068c874 = (int)(gOrigin_headup_map.v[1] + .5);
+    if (gINT_0068c878 < 0 || gINT_0068c874 < 0
+            || gINT_0068c878 > gCurrent_race.map_image->width
+            || gINT_0068c874 > gCurrent_race.map_image->height) {
+        BrPixelmapFill(gMap_overlay, 0);
+    }
+    if (gINT_0074ab94 > gINT_0074abec) {
+        gINT_0068c858 = (gINT_0074ab94 - gINT_0074abec) / 2;
+        gINT_0068d890 = 0;
+        BrPixelmapRectangleCopy(gMap_overlay,
+            0, 0,
+            gCurrent_race.map_image,
+            gINT_0068c878, gINT_0068c874 - gINT_0068c858,
+            gINT_0074ab94, gINT_0074ab94);
+    } else {
+        gINT_0068c858 = 0;
+        gINT_0068d890 = (gINT_0074abec - gINT_0074ab94) / 2;
+        BrPixelmapRectangleCopy(gMap_overlay,
+            0, 0,
+            gCurrent_race.map_image,
+            gINT_0068c878 - gINT_0068d890, gINT_0068c874,
+            gINT_0074abec, gINT_0074abec);
+    }
+    gCurrent_race.map_transformation.m[3][0] -= gOrigin_headup_map.v[0] - (float)gINT_0068d890;
+    gCurrent_race.map_transformation.m[3][1] -= gOrigin_headup_map.v[1] - (float)gINT_0068c858;
+    BrMatrix34Mul(&gCar_in_map_space,
+        &gProgram_state.current_car.car_master_actor->t.t.mat,
+        &gCurrent_race.map_transformation);
+    mat23.m[0][0] = gCar_in_map_space.m[0][0];
+    mat23.m[0][1] = gCar_in_map_space.m[0][1];
+    mat23.m[1][0] = gCar_in_map_space.m[2][0];
+    mat23.m[1][1] = gCar_in_map_space.m[2][1];
+    mat23.m[2][0] = 0.f;
+    mat23.m[2][1] = 0.f;
+    BrMatrix23LPNormalise(&gMatrix23_0068c880, &mat23);
+    DoMapOverlays(gMap_overlay);
+    gCurrent_race.map_transformation.m[3][0] += gOrigin_headup_map.v[0] - (float)gINT_0068d890;
+    gCurrent_race.map_transformation.m[3][1] += gOrigin_headup_map.v[1] - (float)gINT_0068c858;
+}
+#ifdef __vita__
+static int map_prepared;
+/* The rotated map, with nothing below it: it overwrites its rectangle of the back screen. */
+static struct {
+    tU16* pixels;
+    int size, w, h, ready;
+} map_rotated;
+
+/* The parts of the HUD that only compute and draw into images in main memory (damage, dial, head-up map), done by
+ * the third core while the second one still draws the last frame and the main thread waits for it, or goes on. */
+static struct {
+    int job, map_job, pending, map_pending;
+    int instruments, map;
+    tU32 time;
+    int instruments_done;
+} hud_ahead;
+static void HUDAheadJob(void) {
+    C2VitaPrepareDamageHUD(hud_ahead.time);
+    if (hud_ahead.instruments) {
+        DoInstruments(hud_ahead.time);
+        C2VitaHUDPrepareMap(gCurrent_rev);
+    }
+}
+static void HUDAheadMapJob(void) {
+    {
+        PrepareMapImage();
+        if (map_rotated.w > 0) {
+            br_pixelmap image;
+            memset(&image, 0, sizeof(image));
+            image.type = gBack_screen->type;
+            image.pixels = map_rotated.pixels;
+            image.row_bytes = (br_int_16)(map_rotated.w * 2);
+            image.width = (br_uint_16)map_rotated.w;
+            image.height = (br_uint_16)map_rotated.h;
+            DRPixelmapRotatedAndFeatheredCopy(&gMatrix23_0068c880, &image, 0, 0, gMap_overlay,
+                gINT_0068d890 + gINT_0074ab8c, gINT_0068c858 + gINT_0074ab88,
+                gHeadup_map_w, gHeadup_map_h, gMap_trans);
+        }
+    }
+}
+/* When the game logic has moved everything; gMap_view != 2. Only for the HUD that is drawn next. */
+void C2VitaHUDAheadStart(tU32 pThe_time) {
+    const int cockpit = gProgram_state.cockpit_on;
+    C2VitaHUDAheadWait();
+    C2VitaHUDAheadMapWait();
+    hud_ahead.time = pThe_time;
+    hud_ahead.instruments_done = map_prepared = map_rotated.ready = map_rotated.w = 0;
+    /* only the dial with its digits is an image: a needle or texts go to the screen */
+    hud_ahead.instruments = gCar_to_view != NULL && gHeadup_detail_level != 0 && gHeadup_detail_level != 3
+        && (gCar_to_view->driver <= 5 || gProgram_state.current_car.speedo_radius_2[cockpit] < 0);
+    hud_ahead.map = gCurrent_race.map_image != NULL && gMap_view == 1 && !gPed_676914 && gNet_mode == eNet_mode_none;
+    if (hud_ahead.map && gMini_map_visible && gMap_overlay != NULL && gBack_screen->type != BR_PMT_INDEX_8) {
+        int w = gHeadup_map_w / 2 * 2, h = gHeadup_map_h / 2 * 2;
+        if (w > 0 && h > 0 && w * h > map_rotated.size) {
+            free(map_rotated.pixels);
+            map_rotated.pixels = malloc(w * h * sizeof(tU16));
+            map_rotated.size = map_rotated.pixels != NULL ? w * h : 0;
+        }
+        if (w > 0 && h > 0 && w * h <= map_rotated.size) {
+            map_rotated.w = w;
+            map_rotated.h = h;
+        }
+    }
+    hud_ahead.job = C2VitaHelperRun(HUDAheadJob);
+    if (hud_ahead.job == 0) {
+        HUDAheadJob();
+    }
+    hud_ahead.pending = 1;
+    if (hud_ahead.map) {
+        hud_ahead.map_job = C2VitaHelperRun(HUDAheadMapJob);
+        if (hud_ahead.map_job == 0) {
+            HUDAheadMapJob();
+        }
+        hud_ahead.map_pending = 1;
+    }
+}
+/* The images of the coming HUD are being made, or are ready. */
+int C2VitaHUDAheadPending(void) {
+    return hud_ahead.pending;
+}
+/* For the damage image and the dial. */
+void C2VitaHUDAheadWait(void) {
+    if (hud_ahead.pending) {
+        C2VitaHelperWait(hud_ahead.job);
+        hud_ahead.pending = 0;
+        hud_ahead.instruments_done = hud_ahead.instruments;
+    }
+}
+/* For the head-up map. */
+void C2VitaHUDAheadMapWait(void) {
+    if (hud_ahead.map_pending) {
+        C2VitaHelperWait(hud_ahead.map_job);
+        hud_ahead.map_pending = 0;
+        map_prepared = 1;
+        map_rotated.ready = map_rotated.w > 0;
+    }
+}
+int C2VitaHUDInstrumentsDone(void) {
+    int done = hud_ahead.instruments_done;
+    hud_ahead.instruments_done = 0;
+    return done;
+}
+#endif
+#endif
 // FUNCTION: CARMA2_HW 0x004950b0
 void C2_HOOK_FASTCALL MapOverlay(void) {
 #ifdef CARPOCALYPSE2_MATCHING
@@ -1234,63 +1404,15 @@ void C2_HOOK_FASTCALL MapOverlay(void) {
 #else
     tU32 the_time;
     br_uint_16 original_base_x;
-    br_matrix23 mat23;
     br_vector3 player_pos;
 
-    BrMatrix34ApplyP(&gOrigin_map, &gPlayer_car_master_actor->t.t.translate.t,  &gCurrent_race.map_transformation);
-    gOrigin_headup_map.v[0] = gOrigin_map.v[0] - (float)(gINT_0074ab94 / 2);
-    gOrigin_headup_map.v[1] = gOrigin_map.v[1] - (float)(gINT_0074abec / 2);
-    gINT_0068c878 = (int)(gOrigin_headup_map.v[0] + .5);
-    gINT_0068c874 = (int)(gOrigin_headup_map.v[1] + .5);
 #ifdef __vita__
-    C2VitaPhasePush(C2VP_M_COPY);
+    C2VitaHUDAheadMapWait();
+    if (map_prepared) {
+        map_prepared = 0;
+    } else
 #endif
-    if (gINT_0068c878 < 0 || gINT_0068c874 < 0
-            || gINT_0068c878 > gCurrent_race.map_image->width
-            || gINT_0068c874 > gCurrent_race.map_image->height) {
-        BrPixelmapFill(gMap_overlay, 0);
-    }
-    if (gINT_0074ab94 > gINT_0074abec) {
-        gINT_0068c858 = (gINT_0074ab94 - gINT_0074abec) / 2;
-        gINT_0068d890 = 0;
-        BrPixelmapRectangleCopy(gMap_overlay,
-            0, 0,
-            gCurrent_race.map_image,
-            gINT_0068c878, gINT_0068c874 - gINT_0068c858,
-            gINT_0074ab94, gINT_0074ab94);
-    } else {
-        gINT_0068c858 = 0;
-        gINT_0068d890 = (gINT_0074abec - gINT_0074ab94) / 2;
-        BrPixelmapRectangleCopy(gMap_overlay,
-            0, 0,
-            gCurrent_race.map_image,
-            gINT_0068c878 - gINT_0068d890, gINT_0068c874,
-            gINT_0074abec, gINT_0074abec);
-    }
-    gCurrent_race.map_transformation.m[3][0] -= gOrigin_headup_map.v[0] - (float)gINT_0068d890;
-    gCurrent_race.map_transformation.m[3][1] -= gOrigin_headup_map.v[1] - (float)gINT_0068c858;
-    BrMatrix34Mul(&gCar_in_map_space,
-        &gProgram_state.current_car.car_master_actor->t.t.mat,
-        &gCurrent_race.map_transformation);
-    mat23.m[0][0] = gCar_in_map_space.m[0][0];
-    mat23.m[0][1] = gCar_in_map_space.m[0][1];
-    mat23.m[1][0] = gCar_in_map_space.m[2][0];
-    mat23.m[1][1] = gCar_in_map_space.m[2][1];
-    mat23.m[2][0] = 0.f;
-    mat23.m[2][1] = 0.f;
-    BrMatrix23LPNormalise(&gMatrix23_0068c880, &mat23);
-#ifdef __vita__
-    C2VitaPhasePop();
-#endif
-#ifdef __vita__
-    C2VitaPhasePush(C2VP_M_OVERLAYS);
-#endif
-    DoMapOverlays(gMap_overlay);
-#ifdef __vita__
-    C2VitaPhasePop();
-#endif
-    gCurrent_race.map_transformation.m[3][0] += gOrigin_headup_map.v[0] - (float)gINT_0068d890;
-    gCurrent_race.map_transformation.m[3][1] += gOrigin_headup_map.v[1] - (float)gINT_0068c858;
+    PrepareMapImage();
     the_time = PDGetTotalTime();
 #if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
     {
@@ -1306,6 +1428,16 @@ void C2_HOOK_FASTCALL MapOverlay(void) {
     C2VitaPhasePush(C2VP_M_ROTATE);
 #endif
     if (gMini_map_visible && gMap_overlay != NULL) {
+#ifdef __vita__
+        if (map_rotated.ready) {
+            int y;
+            map_rotated.ready = 0;
+            for (y = 0; y < map_rotated.h; y++) {
+                memcpy((tU8*)gBack_screen->pixels + (gHeadup_map_y + y) * gBack_screen->row_bytes + (gHeadup_map_x + 8) * 2,
+                    map_rotated.pixels + y * map_rotated.w, map_rotated.w * sizeof(tU16));
+            }
+        } else
+#endif
         DRPixelmapRotatedAndFeatheredCopy(&gMatrix23_0068c880,
             gBack_screen,
             gHeadup_map_x + 8, gHeadup_map_y,
@@ -2258,6 +2390,65 @@ void C2_HOOK_FASTCALL DeviouslyDimRectangle(br_pixelmap* pPixelmap, int pLeft, i
     gDim_actor->render_style = BR_RSTYLE_NONE;
 }
 
+#ifndef CARPOCALYPSE2_MATCHING
+/* Paint only the HUD-owned software image. No upload, stored-state mutation,
+ * glyph draw or write to the world overlay occurs here. */
+static int PrepareDamageScreen(tU32 pThe_time) {
+    int i;
+    int y_pitch;
+    int the_step;
+    int the_wobble_x;
+    int the_wobble_y;
+    int the_num_damage_units;
+    br_pixelmap* the_image;
+    tDamage_unit* the_damage;
+
+    if (&gProgram_state.current_car != gCar_to_view) {
+        return 0;
+    }
+    if (gProgram_state.cockpit_on && gProgram_state.cockpit_image_index >= 0) {
+        if (gProgram_state.which_view != eView_forward) {
+            return 0;
+        }
+        the_wobble_x = gScreen_wobble_x;
+        the_wobble_y = gScreen_wobble_y;
+    } else {
+        the_wobble_x = gProgram_state.current_car.damage_x_offset;
+        the_wobble_y = gProgram_state.current_car.damage_y_offset;
+    }
+
+    DRPixelmapCopy(gDamage_hud, gGrey_top5);
+
+    the_num_damage_units = CARPOCALYPSE2_ASIZE(gProgram_state.current_car.damage_units);
+
+    for (i = 0; i < the_num_damage_units; i++) {
+        the_damage = &gProgram_state.current_car.damage_units[i];
+        if (i != eDamage_driver) {
+            the_image = the_damage->images;
+            the_step = 5 * the_damage->damage_level / 100;
+            y_pitch = (the_image->height / 2) / 5;
+            DRPixelmapRectangleMaskedCopy(
+                gDamage_hud,
+                the_wobble_x + gProgram_state.current_car.damage_units[i].x_coord,
+                the_wobble_y + gProgram_state.current_car.damage_units[i].y_coord,
+                the_image,
+                0,
+                y_pitch * (2 * the_step + ((pThe_time / the_damage->periods[the_step]) & 1)),
+                the_image->width,
+                y_pitch);
+        }
+    }
+    return 1;
+}
+#ifdef __vita__
+static int damage_prepared, damage_visible;
+void C2VitaPrepareDamageHUD(tU32 pThe_time) {
+    damage_visible = PrepareDamageScreen(pThe_time);
+    damage_prepared = 1;
+}
+#endif
+#endif
+
 // FUNCTION: CARMA2_HW 0x0044a9d0
 void C2_HOOK_FASTCALL DoDamageScreen(tU32 pThe_time) {
 #ifdef CARPOCALYPSE2_MATCHING
@@ -2306,50 +2497,13 @@ void C2_HOOK_FASTCALL DoDamageScreen(tU32 pThe_time) {
         }
     }
 #else
-    int i;
-    int y_pitch;
-    int the_step;
-    int the_wobble_x;
-    int the_wobble_y;
-    int the_num_damage_units;
-    br_pixelmap* the_image;
-    tDamage_unit* the_damage;
-
-    if (&gProgram_state.current_car != gCar_to_view) {
-        return;
-    }
-    if (gProgram_state.cockpit_on && gProgram_state.cockpit_image_index >= 0) {
-        if (gProgram_state.which_view != eView_forward) {
-            return;
-        }
-        the_wobble_x = gScreen_wobble_x;
-        the_wobble_y = gScreen_wobble_y;
-    } else {
-        the_wobble_x = gProgram_state.current_car.damage_x_offset;
-        the_wobble_y = gProgram_state.current_car.damage_y_offset;
-    }
-
-    DRPixelmapCopy(gDamage_hud, gGrey_top5);
-
-    the_num_damage_units = CARPOCALYPSE2_ASIZE(gProgram_state.current_car.damage_units);
-
-    for (i = 0; i < the_num_damage_units; i++) {
-        the_damage = &gProgram_state.current_car.damage_units[i];
-        if (i != eDamage_driver) {
-            the_image = the_damage->images;
-            the_step = 5 * the_damage->damage_level / 100;
-            y_pitch = (the_image->height / 2) / 5;
-            DRPixelmapRectangleMaskedCopy(
-                gDamage_hud,
-                the_wobble_x + gProgram_state.current_car.damage_units[i].x_coord,
-                the_wobble_y + gProgram_state.current_car.damage_units[i].y_coord,
-                the_image,
-                0,
-                y_pitch * (2 * the_step + ((pThe_time / the_damage->periods[the_step]) & 1)),
-                the_image->width,
-                y_pitch);
-        }
-    }
+#ifdef __vita__
+    if (C2VitaModelJobsEnabled == 4 && damage_prepared) {
+        damage_prepared = 0;
+        if (!damage_visible) return;
+    } else
+#endif
+    if (!PrepareDamageScreen(pThe_time)) return;
     /* The soft rasterizer caches prepared textures, so flag the damage bar
      * map dirty after repainting it every frame (same as the APO bars);
      * otherwise the quad keeps showing its stale initial contents.
@@ -2357,13 +2511,19 @@ void C2_HOOK_FASTCALL DoDamageScreen(tU32 pThe_time) {
 #ifdef __vita__
     if (gDamage_hud->stored == NULL || C2VitaDamageHUDChanged(gDamage_hud->pixels,
             (size_t)gDamage_hud->row_bytes * gDamage_hud->height)) {
-        BrMapUpdate(gDamage_hud, BR_MAPU_ALL);
+        if (!C2VitaHUDRecordUpload(gDamage_hud))
+        C2VitaHUDMapUpload(gDamage_hud);
     }
 #else
     BrMapUpdate(gDamage_hud, BR_MAPU_ALL);
 #endif
+#ifdef __vita__
+    if (!C2VitaHUDRecordBind(gStatbarHUD5_material, gDamage_hud))
+    C2VitaHUDUpdateMaterial(gStatbarHUD5_material, gDamage_hud);
+#else
     gStatbarHUD5_material->colour_map = gDamage_hud;
     BrMaterialUpdate(gStatbarHUD5_material, BR_MATU_COLOURMAP);
+#endif
 #endif
 }
 
@@ -2981,32 +3141,25 @@ void C2_HOOK_FASTCALL DoHeadups(tU32 pThe_time) {
 }
 
 #ifndef CARPOCALYPSE2_MATCHING
-/* Port builds draw coloured/plain HUD text straight into pixels (see the
- * software DRPixelmapText), which has no depth buffer, so the opaque HUD
- * quads rendered by StopRenderingHeadups cover it wherever they overlap
- * (notably the timer digits under the timer panels). The original routed
- * this text through glyph actors that depth-test nearer than the quads.
- * Redraw the stateless pixel-text slots once more after the HUD pass so
- * they end up on top, matching the original look. Matching builds are
- * unaffected. Image/fancy/box slots are skipped here: image glyphs were
- * already rendered inside the pass, and fancy/box carry per-frame state. */
-void C2_HOOK_FASTCALL RedrawHeadupTexts(tU32 pThe_time) {
+/* One part of the texts: pShow gives the part of every slot (Vita only, elsewhere all are drawn). */
+static void DrawHeadupTexts(tU32 pThe_time, const unsigned char* pShow, int pPart) {
     int i;
     int x_offset;
     int y_offset;
     tHeadup* the_headup;
 
-#if defined(__vita__) || defined(C2_GLYPH_BATCH)
-    C2VitaTextBatchBegin();
-#endif
     for (i = 0; i < CARPOCALYPSE2_ASIZE(gHeadups); i++) {
         the_headup = &gHeadups[i];
         if ((the_headup->type == eHeadup_text || the_headup->type == eHeadup_coloured_text)
                 && (gProgram_state.which_view == eView_forward || !the_headup->cockpit_anchored)
                 && the_headup->data.text_info.text[0] != '\0') {
             if (the_headup->type == eHeadup_fancy || the_headup->end_time == 0 || pThe_time < the_headup->end_time) {
+#ifdef __vita__
+                if (pShow[i] == pPart) {
+#else
                 if (the_headup->flash_period == 0
                         || Flash(the_headup->flash_period, &the_headup->last_flash, &the_headup->flash_state)) {
+#endif
                     if (the_headup->type == eHeadup_text) {
                         if (the_headup->cockpit_anchored) {
                             y_offset = gScreen_wobble_y;
@@ -3079,11 +3232,119 @@ void C2_HOOK_FASTCALL RedrawHeadupTexts(tU32 pThe_time) {
             }
         }
     }
+}
+
+/* Port builds draw coloured/plain HUD text straight into pixels (see the
+ * software DRPixelmapText), which has no depth buffer, so the opaque HUD
+ * quads rendered by StopRenderingHeadups cover it wherever they overlap
+ * (notably the timer digits under the timer panels). The original routed
+ * this text through glyph actors that depth-test nearer than the quads.
+ * Redraw the stateless pixel-text slots once more after the HUD pass so
+ * they end up on top, matching the original look. Matching builds are
+ * unaffected. Image/fancy/box slots are skipped here: image glyphs were
+ * already rendered inside the pass, and fancy/box carry per-frame state. */
+void C2_HOOK_FASTCALL RedrawHeadupTexts(tU32 pThe_time) {
+#ifdef __vita__
+    /* A text that changes many times a second (the credits counting up) is drawn on its own after the
+     * others, so that it does not throw away their pages. */
+    static struct { unsigned hash, changed, before; } history[CARPOCALYPSE2_ASIZE(gHeadups)];
+    static unsigned redraws;
+    int restless = 0;
+    int i;
+    tHeadup* the_headup;
+    /* What is shown this frame (Flash keeps state: asked once), and a key of everything the texts depend
+     * on: while it stays the same, last frame's glyph pages are drawn again (vita_text.c). */
+    static unsigned char key[6144];
+    unsigned char show[CARPOCALYPSE2_ASIZE(gHeadups)];
+    unsigned at = 0;
+    int cacheable = 1;
+    unsigned long long t0 = C2VitaNowNS();
+    memset(&C2VitaTextCost, 0, sizeof(C2VitaTextCost));
+    redraws++;
+    for (i = 0; i < (int)CARPOCALYPSE2_ASIZE(gHeadups); i++) {
+        the_headup = &gHeadups[i];
+        show[i] = (the_headup->type == eHeadup_text || the_headup->type == eHeadup_coloured_text)
+                && (gProgram_state.which_view == eView_forward || !the_headup->cockpit_anchored)
+                && the_headup->data.text_info.text[0] != '\0'
+                && (the_headup->end_time == 0 || pThe_time < the_headup->end_time)
+                && (the_headup->flash_period == 0
+                        || Flash(the_headup->flash_period, &the_headup->last_flash, &the_headup->flash_state));
+        if (!show[i]) {
+            continue;
+        }
+        if (the_headup->type == eHeadup_coloured_text) {
+            const unsigned char* c = (const unsigned char*)the_headup->data.coloured_text_info.text;
+            unsigned hash = 2166136261u;
+            while (*c) {
+                hash = (hash ^ *c++) * 16777619u;
+            }
+            if (hash != history[i].hash) {
+                history[i].hash = hash;
+                history[i].before = history[i].changed;
+                history[i].changed = redraws;
+            }
+            if (redraws - history[i].changed < 20 && history[i].changed - history[i].before < 20) {
+                show[i] = 2;
+                restless = 1;
+                continue;
+            }
+        }
+        if (the_headup->type == eHeadup_text) {
+            cacheable = 0; /* drawn into the 2D overlay */
+        } else {
+            size_t length = strlen(the_headup->data.coloured_text_info.text) + 1;
+            int look[6];
+            look[0] = i;
+            look[1] = the_headup->x + (the_headup->cockpit_anchored ? gScreen_wobble_x : 0);
+            look[2] = the_headup->y + (the_headup->cockpit_anchored ? gScreen_wobble_y : 0);
+            look[3] = (int)(intptr_t)the_headup->data.coloured_text_info.coloured_font;
+            look[4] = the_headup->clever;
+            look[5] = gHeadup_detail_level;
+            if (at + sizeof(look) + length + 64 > sizeof(key)) {
+                cacheable = 0;
+                continue;
+            }
+            memcpy(key + at, look, sizeof(look));
+            at += sizeof(look);
+            memcpy(key + at, the_headup->data.coloured_text_info.text, length);
+            at += (unsigned)length;
+        }
+    }
+    if (C2PortGetShowFps()) {
+        const char* fps = C2PortFpsText();
+        size_t length = strlen(fps) + 1;
+        memcpy(key + at, fps, length);
+        at += (unsigned)length;
+    }
+    if (!cacheable || !C2VitaTextCacheReplay(key, at)) {
+        C2VitaTextBatchBegin();
+        if (cacheable) {
+            C2VitaTextCacheRecord(key, at);
+        }
+        DrawHeadupTexts(pThe_time, show, 1);
+        if (C2PortGetShowFps()) {
+            C2PortDrawFpsCounter();
+        }
+        C2VitaTextBatchEnd();
+        C2VitaTextCacheRecordEnd();
+    }
+    if (restless) {
+        C2VitaTextBatchBegin();
+        DrawHeadupTexts(pThe_time, show, 2);
+        C2VitaTextBatchEnd();
+    }
+    C2VitaSlowText(C2VitaNowNS() - t0, &C2VitaTextCost);
+#else
+#ifdef C2_GLYPH_BATCH
+    C2VitaTextBatchBegin();
+#endif
+    DrawHeadupTexts(pThe_time, NULL, 1);
     if (C2PortGetShowFps()) {
         C2PortDrawFpsCounter();
     }
-#if defined(__vita__) || defined(C2_GLYPH_BATCH)
+#ifdef C2_GLYPH_BATCH
     C2VitaTextBatchEnd();
+#endif
 #endif
 }
 
@@ -3123,7 +3384,7 @@ void C2PortSetShowFps(int pOn) {
 
 /* gFrame_rate is CalculateFrameRate's 31-frame average in tenths of a frame per second;
  * the shown value is refreshed twice a second so it stays readable. */
-void C2PortDrawFpsCounter(void) {
+const char* C2PortFpsText(void) {
     static tU32 last_update;
     static char text[16];
     tU32 now;
@@ -3131,9 +3392,26 @@ void C2PortDrawFpsCounter(void) {
     now = PDGetTotalTime();
     if (text[0] == '\0' || now - last_update >= 500) {
         last_update = now;
+#ifdef __vita__
+        {
+            /* the pictures that reached the screen: the mean of the single frames' rates reads far above 60 when the
+             * frames' times go up and down (the display then only shows them evenly) */
+            extern unsigned C2VitaDisplayImages, C2VitaDisplayMissed;
+            static unsigned images0, missed0;
+            unsigned images = C2VitaDisplayImages, missed = C2VitaDisplayMissed;
+            unsigned refreshes = images - images0 + missed - missed0;
+            sprintf(text, "%u FPS", refreshes != 0 ? ((images - images0) * 60 + refreshes / 2) / refreshes : 0);
+            images0 = images;
+            missed0 = missed;
+        }
+#else
         sprintf(text, "%d FPS", (gFrame_rate + 5) / 10);
+#endif
     }
-    DRPixelmapText(gRender_screen, 6, 96, &gFonts[6], text, gRender_screen->width);
+    return text;
+}
+void C2PortDrawFpsCounter(void) {
+    DRPixelmapText(gRender_screen, 6, 96, &gFonts[6], C2PortFpsText(), gRender_screen->width);
 }
 #endif
 

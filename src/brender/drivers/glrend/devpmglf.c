@@ -1,3 +1,7 @@
+#ifdef __vita__
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#include "../../../carma2/platform/sdl3/vita_video.h"
+#endif
 /*
  * Device pixelmap implementation, front/screen edition.
  */
@@ -6,6 +10,7 @@
 #include "brgl_display.h"
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 #include <brassert.h>
 
 /*
@@ -276,6 +281,9 @@ cleanup_context:
 }
 
 static void BR_CMETHOD_DECL(br_device_pixelmap_glf, free)(br_object* _self) {
+#ifdef __vita__
+    C2VitaMJShutdown(); /* MJ: join and stop before destroying the GL context */
+#endif
     br_device_pixelmap* self = (br_device_pixelmap*)_self;
 
     //BrLogPrintf("GLREND: Freeing %s\n", self->pm_identifier);
@@ -305,7 +313,59 @@ struct br_tv_template* BR_CMETHOD_DECL(br_device_pixelmap_glf, templateQuery)(br
     return self->device->templates.devicePixelmapFrontTemplate;
 }
 
+#ifdef __vita__
+typedef struct {
+    unsigned fbo;
+    int x, y, w, h, source_w, source_h, world;
+} mj_present;
+static void mj_present_execute(const void* payload) {
+    const mj_present* job = payload;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.f, 0.f, 0.f, 1.f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, job->fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBlitFramebuffer(0, 0, job->source_w, job->source_h,
+        job->x, job->y, job->x + job->w, job->y + job->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    C2VitaVideoPipelineSwap(job->world);
+    GL_CHECK_ERROR();
+}
+static int mj_present_submit(br_device_pixelmap* self, br_device_pixelmap* src) {
+    mj_present job;
+    float wm, hm;
+    br_device_pixelmap* root = src->root ? src->root : src;
+    if (getenv("C2_TEST_SHOTS")) {
+        C2VitaMJBarrierSite(C2MJ_SHOTS);
+        return 0;
+    }
+    /* No callback into the live front/back pixelmaps runs on the consumer.
+     * Resource destruction/context changes retain their existing drains. */
+    GLBackFlushOverlay(src);
+    memset(&job, 0, sizeof(job));
+    DevicePixelmapGLGetViewport(self, &job.x, &job.y, &wm, &hm);
+    job.w = (int)(self->pm_width * wm); job.h = (int)(self->pm_height * hm);
+    job.source_w = root->pm_width * GLBackScale(root);
+    job.source_h = root->pm_height * GLBackScale(root);
+    job.fbo = root->asBack.glFbo;
+    job.world = gGLFrameHasWorld;
+    C2VitaVideoPipelinePrepare();
+    if (!C2VitaMJPresent(mj_present_execute, &job, sizeof(job))) return 0;
+    gGLFrameHasWorld = gGLFrameHasWide = 0;
+    BrRendererFrameBegin(); /* CPU accounting only on Vita */
+    return 1;
+}
+#endif
 br_error BR_CMETHOD_DECL(br_device_pixelmap_glf, doubleBuffer)(br_device_pixelmap* self, br_device_pixelmap* src) {
+#ifdef __vita__
+    if (C2VitaMJPipeline() && self != src && ObjectDevice(src) == self->device
+        && self->use_type == BRT_NONE && src->use_type == BRT_OFFSCREEN
+        && gGLFrameHasWorld && mj_present_submit(self, src)) return BRE_OK;
+    C2VitaMJBarrierSite(C2MJ_PRESENT); /* synchronous/menu/unsupported present */
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+    if (C2VitaModelJobsEnabled == 3) C2VitaMJInlineRemainder();
+#endif
 
     /*
      * Ignore self-blit.

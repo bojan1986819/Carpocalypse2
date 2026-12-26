@@ -896,7 +896,6 @@ intptr_t C2_HOOK_CDECL TotallyRepairCarCB(br_actor* pActor, void* data) {
     return 0;
 }
 
-extern int gUNK_0075bc24;
 
 // C2PORT-NONMATCHING: best 41.20% | difftest PASS 2000 trials (spec difftest/specs/00439510_TotallyRepairACar.json) | reason VC5 register allocation and loop codegen
 // FUNCTION: CARMA2_HW 0x00439510
@@ -1001,7 +1000,7 @@ void C2_HOOK_FASTCALL TotallyRepairACar(tCar_spec* pCar_spec) {
         dr_dprintf("TotallyRepairACar() - Point 8");
         PhysicsObjectRecurse(pCar_spec->collision_info, BattenDownTheObjects, pCar_spec);
         dr_dprintf("TotallyRepairACar() - Point 9");
-        if (gUNK_0075bc24 != 2) {
+        if (gProgram_state.prog_status != 2) {
             dr_dprintf("TotallyRepairACar() - Point 10");
             SwapShapesIfPossible(pCar_spec);
         }

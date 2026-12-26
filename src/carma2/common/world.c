@@ -1,4 +1,7 @@
 #include "world.h"
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../platform/sdl3/vita_modeljobs.h"
+#endif
 
 #include "animation.h"
 #include "brucetrk.h"
@@ -302,9 +305,6 @@ int gTrack_depth_colour_blue;
 
 // GLOBAL: CARMA2_HW 0x0079ef40
 tU8 gNon_car_spec_indices[100];
-
-// GLOBAL: CARMA2_HW 0x0079ed30
-tU8 gNon_car_indices[88];
 
 // GLOBAL: CARMA2_HW 0x006a7fc8
 tRepair_animation gRepair_animations[25];
@@ -617,216 +617,6 @@ br_uint_8 C2_HOOK_FASTCALL FindBestMatch_ShadeTable(br_colour rgb, br_pixelmap *
         }
     }
     return min_index;
-}
-
-br_pixelmap* C2_HOOK_FASTCALL LoadTiffTexture_MappedToShadeTable(const char* path, br_pixelmap* shadeTable, int* errorCode) {
-    TIFF* tif;
-    br_pixelmap* pm;
-    br_uint_32 height;
-    br_uint_32 width;
-    br_uint_16 samples_per_pixel;
-    br_uint_8* scanlineBuffer;
-    br_uint_8* curSrcPixel;
-    br_uint_32 x;
-    br_uint_32 y;
-
-    tif = TIFFOpen(path, "r");
-    if (tif == NULL) {
-        *errorCode = 4;
-        return NULL;
-    }
-    TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &height);
-    TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &width);
-    TIFFGetField(tif, TIFFTAG_SAMPLESPERPIXEL, &samples_per_pixel);
-    pm = BrPixelmapAllocate(BR_PMT_INDEX_8, width, height, NULL, 0);
-    if (pm == NULL) {
-        TIFFClose(tif);
-        *errorCode = 2;
-        return NULL;
-    }
-    scanlineBuffer = malloc(TIFFScanlineSize(tif));
-    if (scanlineBuffer == NULL) {
-        TIFFClose(tif);
-        BrPixelmapFree(pm);
-        *errorCode = 2;
-        return NULL;
-    }
-    for (y = 0; y < height; y++) {
-        if (TIFFReadScanline(tif, scanlineBuffer, y, 0) < 1) {
-            break;
-        }
-        curSrcPixel = scanlineBuffer;
-        if (samples_per_pixel == 3) {
-            for (x = 0; x < width; x++) {
-                *(((br_uint_8*)pm->pixels) + y * pm->row_bytes + x) = FindBestMatch_ShadeTable(BR_COLOUR_RGB(curSrcPixel[0], curSrcPixel[1], curSrcPixel[2]), shadeTable);
-                curSrcPixel += 3;
-            }
-        } else {
-            for (x = 0; x < width; x++) {
-                if (curSrcPixel[3] < 0x80) {
-                    *(((br_uint_8 *) pm->pixels) + y * pm->row_bytes + x) = FindBestMatch_ShadeTable(BR_COLOUR_RGB(curSrcPixel[0], curSrcPixel[1], curSrcPixel[2]), shadeTable);
-                } else {
-                    *(((br_uint_8 *) pm->pixels) + y * pm->row_bytes + x) = 0;
-                }
-                curSrcPixel += 4;
-            }
-        }
-    }
-    free(scanlineBuffer);
-    TIFFClose(tif);
-    if (y < height) {
-        BrPixelmapFree(pm);
-        *errorCode = 2;
-        return NULL;
-    }
-    return pm;
-}
-
-// FUNCTION: CARMA2_HW 0x00485fe0
-br_pixelmap* C2_HOOK_FASTCALL LoadTiffTexture_WithShadeTable(const char *path, int flags, int *errorCode) {
-    TIFF* tif;
-    br_pixelmap* pm;
-    br_uint_32 height;
-    br_uint_32 width;
-    br_uint_16 samples_per_pixel;
-    br_uint_8* scanlineBuffer;
-    br_uint_8* curSrcPos;
-    br_uint_32 x;
-    br_uint_32 y;
-    br_uint_16* colorMap_Red;
-    br_uint_16* colorMap_Green;
-    br_uint_16* colorMap_Blue;
-
-    tif = TIFFOpen(path, "r");
-    if (tif == NULL) {
-        *errorCode = 4;
-        return NULL;
-    }
-    TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &height);
-    TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &width);
-    TIFFGetField(tif, TIFFTAG_SAMPLESPERPIXEL, &samples_per_pixel);
-    pm = BrPixelmapAllocate(BR_PMT_INDEX_8, width, height, NULL, 0);
-    if (pm == NULL) {
-        TIFFClose(tif);
-        *errorCode = 2;
-        return NULL;
-    }
-    if (samples_per_pixel == 1) {
-        for (y = 0; y < height; y++) {
-            TIFFReadScanline(tif, (br_uint_8*)pm->pixels + y * pm->row_bytes, y, 0);
-        }
-    } else {
-        scanlineBuffer = malloc(TIFFScanlineSize(tif));
-        if (scanlineBuffer == NULL) {
-            TIFFClose(tif);
-            BrPixelmapFree(pm);
-            *errorCode = 2;
-            return NULL;
-        }
-        for (y = 0; y < height; y++) {
-            if (TIFFReadScanline(tif, scanlineBuffer, y, 0) < 1) {
-                break;
-            }
-            curSrcPos = scanlineBuffer;
-            for (x = 0; x < width; x++) {
-                if (curSrcPos[1] < 0x80) {
-                    *(((br_uint_8 *) pm->pixels) + y * pm->row_bytes + x) = 0;
-                } else {
-                    *(((br_uint_8 *) pm->pixels) + y * pm->row_bytes + x) = curSrcPos[0];
-                }
-                curSrcPos += samples_per_pixel;
-            }
-        }
-        free(scanlineBuffer);
-    }
-    if (y < height) {
-        TIFFClose(tif);
-        BrPixelmapFree(pm);
-        *errorCode = 4;
-        return NULL;
-    }
-    if ((flags & kLoadTextureFlags_KeepShadeTable) != 0) {
-        TIFFGetField(tif, TIFFTAG_COLORMAP, &colorMap_Red, &colorMap_Green, &colorMap_Blue);
-        pm->map = CreatePalettePixelmapFromRGBChannels(colorMap_Red, colorMap_Green, colorMap_Blue, flags & kLoadTextureFlags_PalatteRGB555);
-        if (pm->map == NULL) {
-            TIFFClose(tif);
-            BrPixelmapFree(pm);
-            *errorCode = 2;
-            return NULL;
-        }
-        BrResAdd(pm, pm->map);
-    }
-    TIFFClose(tif);
-    return pm;
-}
-
-br_pixelmap* C2_HOOK_FASTCALL LoadTiffTexture_16BitRGB(const char *path, int flags, int *errorCode) {
-    TIFF* tif;
-    br_pixelmap* pm;
-    br_uint_32 height;
-    br_uint_32 width;
-    br_uint_16 samples_per_pixel;
-    br_uint_8* scanlineBuffer;
-    br_uint_8* curSrcPos;
-    br_uint_32 x;
-    br_uint_32 y;
-
-    tif = TIFFOpen(path, "r");
-    if (tif == NULL) {
-        *errorCode = 4;
-        return NULL;
-    }
-    TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &height);
-    TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &width);
-    TIFFGetField(tif, TIFFTAG_SAMPLESPERPIXEL, &samples_per_pixel);
-    pm = BrPixelmapAllocate((samples_per_pixel == 3) ? BR_PMT_RGB_565 : ((flags & kLoadTextureFlags_UseARGB1555) ? BR_PMT_ARGB_1555 : BR_PMT_RGBA_4444), width, height, NULL, 0);
-    if (pm == NULL) {
-        TIFFClose(tif);
-        *errorCode = 2;
-        return NULL;
-    }
-    scanlineBuffer = malloc(TIFFScanlineSize(tif));
-    if (scanlineBuffer == NULL) {
-        TIFFClose(tif);
-        BrPixelmapFree(pm);
-        *errorCode = 2;
-        return NULL;
-    }
-
-    for (y = 0; y < height; y++) {
-        if (TIFFReadScanline(tif, scanlineBuffer, y, 0) < 1) {
-            break;
-        }
-        curSrcPos = scanlineBuffer;
-        if (samples_per_pixel == 3) {
-            // RGB888 -> RGB565
-            for (x = 0; x < width; x++) {
-                *((br_uint_16*)((br_uint_8*)pm->pixels + y * pm->row_bytes + sizeof(br_uint_16) * x)) = ((curSrcPos[0] >> 3) << 11) | ((curSrcPos[1] >> 2) << 5) | (curSrcPos[2] >> 3);
-                curSrcPos += 3;
-            }
-        }
-        else if (flags & kLoadTextureFlags_UseARGB1555) {
-            // RGBA8888 -> ARGB1555?
-            for (x = 0; x < width; x++) {
-                *((br_uint_16*)((br_uint_8*)pm->pixels + y * pm->row_bytes + sizeof(br_uint_16) * x)) = ((curSrcPos[3] >> 7) << 15) | ((curSrcPos[0] >> 3) << 10) | ((curSrcPos[1] >> 3) << 5) | (curSrcPos[2] >> 3);
-                curSrcPos += 4;
-            }
-        } else {
-            // RGBA8888 -> ARGB4444?
-            for (x = 0; x < width; x++) {
-                *((br_uint_16*)((br_uint_8*)pm->pixels + y * pm->row_bytes + sizeof(br_uint_16) * x)) = ((curSrcPos[3] >> 4) << 12) | ((curSrcPos[0] >> 4) << 8) | ((curSrcPos[1] >> 4) << 4) | (curSrcPos[2] >> 4);
-                curSrcPos += 4;
-            }
-        }
-    }
-    free(scanlineBuffer);
-    TIFFClose(tif);
-    if (y < height) {
-        BrPixelmapFree(pm);
-        *errorCode = 4;
-        return NULL;
-    }
-    return pm;
 }
 
 void C2_HOOK_FASTCALL TwatPIX16(const char* pPath) {
@@ -1580,7 +1370,7 @@ void C2_HOOK_FASTCALL AddFunkotronics(FILE* pF, int pOwner, int pRef_offset, tCa
                     GetPairOfFloats(pF, &angle1, &angle2);
                     e.order = 0x12;
                     e.a = BrDegreeToAngle(angle1);
-                    e.b = BrDegreeToAngle(angle2);
+                    e.b = BrDegreeToAngle(360.f - angle2);
                     e.c = 0;
                     BrEulerToMatrix34(&actor->t.t.mat, &e);
                 }
@@ -3110,7 +2900,7 @@ int C2_HOOK_FASTCALL ModelIsATree(br_model* pModel, char* pName_replacement) {
     int i;
 
     for (i = 0; i < gTree_surgery_pass1_count; i++) {
-        if (strstr(pModel->identifier, gTree_surgery_pass1->name) == pModel->identifier) {
+        if (strstr(pModel->identifier, gTree_surgery_pass1[i].name) == pModel->identifier) {
             break;
         }
     }
@@ -3118,8 +2908,8 @@ int C2_HOOK_FASTCALL ModelIsATree(br_model* pModel, char* pName_replacement) {
         return 0;
     }
     for (i = 0; i < gTree_surgery_pass2_count; i++) {
-        if (strcmp(pModel->identifier, gTree_surgery_pass2->original) == 0) {
-            strcpy(pName_replacement, gTree_surgery_pass2->replacement);
+        if (strcmp(pModel->identifier, gTree_surgery_pass2[i].original) == 0) {
+            strcpy(pName_replacement, gTree_surgery_pass2[i].replacement);
             return 1;
         }
     }
@@ -3435,9 +3225,8 @@ intptr_t C2_HOOK_CDECL DuplicatePowerupActorModel(br_actor* pActor, int* pHighes
             new_model = BrModelAllocate(model_name, model->nvertices, model->nfaces);
             memcpy(new_model->vertices, model->vertices, model->nvertices * sizeof(br_vertex));
             memcpy(new_model->faces, model->faces, model->nfaces * sizeof(br_face));
-            new_model->flags |= BR_MODF_UPDATEABLE;
+            new_model->flags = model->flags;
             BrModelAdd(new_model);
-            BrModelUpdate(new_model, BR_MODU_ALL);
             pActor->model = new_model;
             gAdditional_models[gNumber_of_additional_models] = new_model;
             gNumber_of_additional_models++;
@@ -3558,7 +3347,7 @@ void C2_HOOK_FASTCALL DropActor(int pIndex, int pPowerup) {
         }
         if (gLast_actor->identifier[0] == '&' && gLast_actor->identifier[1] >= '0'
                 && gLast_actor->identifier[1] <= '9'
-                && gNon_car_indices[gLast_actor->identifier[1] * 10 + gLast_actor->identifier[2]] == 0) {
+                && gNon_car_spec_indices[gLast_actor->identifier[1] * 10 + gLast_actor->identifier[2] - 11 * '0'] == 0) {
             sprintf(error_text, "CAN'T SHIT %s BECAUSE YOU DON'T HAVE A NONCAR.TXT FILE", actor_name);
             NewTextHeadupSlot(4, 0, 2000, -2, error_text);
             gLast_actor = NULL;
@@ -3980,22 +3769,22 @@ void C2_HOOK_FASTCALL PathGrooveBastard(tGroovidelic_spec* pGroove, tU32 pTime, 
                 } else {
                     pGroove->path_interrupt_status = eInterrupt_less_than;
                 }
-                pMat->m[3][0] = pos;
                 BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                pMat->m[3][0] = pos;
             } else {
                 if (pGroove->path_interrupt_status == eInterrupt_none) {
-                    pMat->m[3][0] = pos;
                     BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                    pMat->m[3][0] = pos;
                 } else if (pGroove->path_interrupt_status == eInterrupt_less_than) {
                     if (pos < pGroove->path_resumption_value) {
                         pGroove->path_interrupt_status = eInterrupt_none;
-                        pMat->m[3][0] = pos;
                         BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                        pMat->m[3][0] = pos;
                     }
                 } else if (pos > pGroove->path_resumption_value) {
                     pGroove->path_interrupt_status = eInterrupt_none;
-                    pMat->m[3][0] = pos;
                     BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                    pMat->m[3][0] = pos;
                 }
             }
         }
@@ -4011,22 +3800,22 @@ void C2_HOOK_FASTCALL PathGrooveBastard(tGroovidelic_spec* pGroove, tU32 pTime, 
                 } else {
                     pGroove->path_interrupt_status = eInterrupt_less_than;
                 }
-                pMat->m[3][1] = pos;
                 BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                pMat->m[3][1] = pos;
             } else {
                 if (pGroove->path_interrupt_status == eInterrupt_none) {
-                    pMat->m[3][1] = pos;
                     BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                    pMat->m[3][1] = pos;
                 } else if (pGroove->path_interrupt_status == eInterrupt_less_than) {
                     if (pos < pGroove->path_resumption_value) {
                         pGroove->path_interrupt_status = eInterrupt_none;
-                        pMat->m[3][1] = pos;
                         BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                        pMat->m[3][1] = pos;
                     }
                 } else if (pos > pGroove->path_resumption_value) {
                     pGroove->path_interrupt_status = eInterrupt_none;
-                    pMat->m[3][1] = pos;
                     BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                    pMat->m[3][1] = pos;
                 }
             }
         }
@@ -4103,14 +3892,14 @@ void C2_HOOK_FASTCALL PathGrooveBastard(tGroovidelic_spec* pGroove, tU32 pTime, 
             } else {
                 pos = cosf(BrAngleToRadian(BrDegreeToAngle(fmodf((float)pTime, pGroove->path_data.circular_info.period.value) / pGroove->path_data.circular_info.period.value * 360.0f))) * pGroove->path_data.circular_info.radius;
             }
-            pMat->m[3][2] = pGroove->path_data.circular_info.centre.v[1] + pos;
-        } else if (pGroove->path_data.circular_info.axis == eAxis_z) {
+            pMat->m[3][2] = pGroove->path_data.circular_info.centre.v[2] + pos;
+        } else if (pGroove->path_data.circular_info.axis == eAxis_y) {
             if (pGroove->path_data.circular_info.period.value == 0.0f) {
                 pos = 0.f;
             } else {
                 pos = sinf(BrAngleToRadian(BrDegreeToAngle(fmodf((float)pTime, pGroove->path_data.circular_info.period.value) / pGroove->path_data.circular_info.period.value * 360.0f))) * pGroove->path_data.circular_info.radius;
             }
-            pMat->m[3][2] = pGroove->path_data.circular_info.centre.v[1] + pos;
+            pMat->m[3][2] = pGroove->path_data.circular_info.centre.v[2] + pos;
         }
         BrVector3Copy(&pGroove->object_position, &pGroove->actor->t.t.translate.t);
         break;
@@ -4145,22 +3934,22 @@ void C2_HOOK_FASTCALL PathGrooveBastard(tGroovidelic_spec* pGroove, tU32 pTime, 
                 } else {
                     pGroove->path_interrupt_status = eInterrupt_less_than;
                 }
-                pMat->m[3][0] = pos;
                 BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                pMat->m[3][0] = pos;
             } else {
                 if (pGroove->path_interrupt_status == eInterrupt_none) {
-                    pMat->m[3][0] = pos;
                     BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                    pMat->m[3][0] = pos;
                 } else if (pGroove->path_interrupt_status == eInterrupt_less_than) {
                     if (pos < pGroove->path_resumption_value) {
                         pGroove->path_interrupt_status = eInterrupt_none;
-                        pMat->m[3][0] = pos;
                         BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                        pMat->m[3][0] = pos;
                     }
                 } else if (pos > pGroove->path_resumption_value) {
                     pGroove->path_interrupt_status = eInterrupt_none;
-                    pMat->m[3][0] = pos;
                     BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                    pMat->m[3][0] = pos;
                 }
             }
         }
@@ -4176,22 +3965,22 @@ void C2_HOOK_FASTCALL PathGrooveBastard(tGroovidelic_spec* pGroove, tU32 pTime, 
                 } else {
                     pGroove->path_interrupt_status = eInterrupt_less_than;
                 }
-                pMat->m[3][1] = pos;
                 BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                pMat->m[3][1] = pos;
             } else {
                 if (pGroove->path_interrupt_status == eInterrupt_none) {
-                    pMat->m[3][1] = pos;
                     BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                    pMat->m[3][1] = pos;
                 } else if (pGroove->path_interrupt_status == eInterrupt_less_than) {
                     if (pos < pGroove->path_resumption_value) {
                         pGroove->path_interrupt_status = eInterrupt_none;
-                        pMat->m[3][1] = pos;
                         BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                        pMat->m[3][1] = pos;
                     }
                 } else if (pos > pGroove->path_resumption_value) {
                     pGroove->path_interrupt_status = eInterrupt_none;
-                    pMat->m[3][1] = pos;
                     BrVector3Copy(&pGroove->actor->t.t.translate.t, &pGroove->path_data.straight_info.centre);
+                    pMat->m[3][1] = pos;
                 }
             }
         }
@@ -4268,14 +4057,14 @@ void C2_HOOK_FASTCALL PathGrooveBastard(tGroovidelic_spec* pGroove, tU32 pTime, 
             } else {
                 pos = cosf(BrAngleToRadian(BrDegreeToAngle(fmodf((float)pTime, pGroove->path_data.circular_info.period.value) / pGroove->path_data.circular_info.period.value * 360.0f))) * pGroove->path_data.circular_info.radius;
             }
-            pMat->m[3][2] = pGroove->path_data.circular_info.centre.v[1] + pos;
-        } else if (pGroove->path_data.circular_info.axis == eAxis_z) {
+            pMat->m[3][2] = pGroove->path_data.circular_info.centre.v[2] + pos;
+        } else if (pGroove->path_data.circular_info.axis == eAxis_y) {
             if (pGroove->path_data.circular_info.period.value == 0.0f) {
                 pos = 0.f;
             } else {
                 pos = sinf(BrAngleToRadian(BrDegreeToAngle(fmodf((float)pTime, pGroove->path_data.circular_info.period.value) / pGroove->path_data.circular_info.period.value * 360.0f))) * pGroove->path_data.circular_info.radius;
             }
-            pMat->m[3][2] = pGroove->path_data.circular_info.centre.v[1] + pos;
+            pMat->m[3][2] = pGroove->path_data.circular_info.centre.v[2] + pos;
         }
         BrVector3Copy(&pGroove->object_position, &pGroove->actor->t.t.translate.t);
         break;
@@ -4336,7 +4125,7 @@ void C2_HOOK_FASTCALL ObjectGrooveBastard(tGroovidelic_spec* pGroove, tU32 pTime
         }
         break;
     case eGroove_object_rock:
-        MOVE_FUNK_PARAMETER(pos, pGroove->object_mode, pGroove->object_data.rock_info.period.value, pGroove->object_data.rock_info.texture_info.data, pGroove->object_data.rock_info.max_angle, pGroove->object_data.rock_info.max_angle);
+        MOVE_FUNK_PARAMETER(pos, pGroove->object_mode, pGroove->object_data.rock_info.period.value, pGroove->object_data.rock_info.texture_info.data, pGroove->object_data.rock_info.max_angle, -pGroove->object_data.rock_info.max_angle);
         rock_it = 1;
         if (pInterrupt_it) {
             pGroove->object_resumption_value = pos;
@@ -4830,6 +4619,9 @@ void C2_HOOK_FASTCALL FunkThoseTronics(void) {
                     }
                 }
                 for (j = 0; j < iteration_count; j++) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+                    if (C2VitaModelJobsEnabled == 3 || C2VitaModelJobsEnabled == 4) C2VitaMJBarrierSite(C2MJ_MAP_UPDATE);
+#endif
                     finished = PlayNextFlicFrame(&the_funk->texture_animation_data.flic_info.flic_descriptor);
                     BrMapUpdate(the_funk->material->colour_map, BR_MAPU_ALL);
                     BrMaterialUpdate(the_funk->material, BR_MATU_COLOURMAP);

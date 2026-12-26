@@ -761,6 +761,11 @@ int C2_HOOK_FASTCALL DRS3LoadSample(int pSample_id) {
 int C2_HOOK_FASTCALL DRS3SoundStillPlaying(int pTag) {
 
     if (gSound_enabled) {
+#ifndef CARPOCALYPSE2_MATCHING
+        if (getenv("C2_TEST_DRIVE") != NULL) {
+            return 0; /* the driving benchmark must not depend on when a sound ends */
+        }
+#endif
         return S3SoundStillPlaying(pTag);
     } else {
         return 0;
@@ -911,9 +916,9 @@ void C2_HOOK_FASTCALL InitSoundSources(void) {
 
                 if ((car != NULL && car->driver == eDriver_local_human) || gSound_detail_level >= 3 || cat == eVehicle_rozzer) {
 
-                    car->sound_source = S3CreateSoundSourceBR(&car->pos, &car->vel, gIndexed_outlets[0]);
+                    car->sound_source = S3CreateSoundSourceBR(&car->pos, &car->vel, gEngine_outlet);
                     if (car->sound_source != NULL) {
-                        S3BindAmbientSoundToOutlet(gIndexed_outlets[0], cat == eVehicle_rozzer ? eSoundId_Cop_Siren : car->engine_noises[0], car->sound_source, 250.0f, 0, 0, 0, BR_FIXED_INT(1), BR_FIXED_INT(1));
+                        S3BindAmbientSoundToOutlet(gEngine_outlet, cat == eVehicle_rozzer ? eSoundId_Cop_Siren : car->engine_noises[0], car->sound_source, 250.0f, 0, 0, 0, BR_FIXED_INT(1), BR_FIXED_INT(1));
                     }
                 }
             }
@@ -924,9 +929,9 @@ void C2_HOOK_FASTCALL InitSoundSources(void) {
             env_src = &gEnvironment_sound_sources[i];
             env_src->field_0x10 = NULL;
             if (env_src->source == NULL) {
-                env_src->source = S3CreateSoundSourceBR(&env_src->position, &gZero_v__car, gIndexed_outlets[0]);
+                env_src->source = S3CreateSoundSourceBR(&env_src->position, &gZero_v__car, gXXX_outlet);
                 if (env_src->source != NULL) {
-                    S3BindAmbientSoundToOutlet(gIndexed_outlets[0], eSoundId_Cop_Siren, env_src->source, 100.f, 0, 0, 0, BR_FIXED_INT(1), BR_FIXED_INT(1));
+                    S3BindAmbientSoundToOutlet(gXXX_outlet, eSoundId_Cop_Siren, env_src->source, 100.f, 0, 0, 0, BR_FIXED_INT(1), BR_FIXED_INT(1));
                 }
             }
         }
@@ -957,7 +962,7 @@ void C2_HOOK_FASTCALL DisposeSoundSources(void) {
             ToggleSoundEnable();
         }
         if (gSound_sources_inited) {
-            DRS3StopOutletSound(gIndexed_outlets[0]);
+            DRS3StopOutletSound(gEngine_outlet);
             S3Service(gProgram_state.cockpit_on && gProgram_state.cockpit_image_index >= 0, 0);
 
             for (cat = eVehicle_rozzer; cat >= eVehicle_self; cat--) {
@@ -974,7 +979,7 @@ void C2_HOOK_FASTCALL DisposeSoundSources(void) {
                     }
                     if ((the_car != NULL && the_car->driver == eDriver_local_human) || gSound_detail_level == 3 || cat == eVehicle_rozzer) {
                         if (the_car->sound_source != NULL) {
-                            S3UpdateSoundSource(gIndexed_outlets[0], -1, the_car->sound_source, 0.0f, 0, 0, 0, 0x10000, 0x10000);
+                            S3UpdateSoundSource(gEngine_outlet, -1, the_car->sound_source, 0.0f, 0, 0, 0, 0x10000, 0x10000);
                             S3ReleaseSoundSource(the_car->sound_source);
                         }
                         the_car->sound_source = NULL;
@@ -983,7 +988,7 @@ void C2_HOOK_FASTCALL DisposeSoundSources(void) {
                 // FIXME: move outside of car category loop?
                 for (i = 0; i < (int)CARPOCALYPSE2_ASIZE(gEnvironment_sound_sources); i++) {
                     if (gEnvironment_sound_sources[i].source != NULL) {
-                        S3BindAmbientSoundToOutlet(gIndexed_outlets[0], -1, gEnvironment_sound_sources[i].source, 100.0f, 0, 0, 0, BR_FIXED_INT(1), BR_FIXED_INT(1));
+                        S3BindAmbientSoundToOutlet(gXXX_outlet, -1, gEnvironment_sound_sources[i].source, 100.0f, 0, 0, 0, BR_FIXED_INT(1), BR_FIXED_INT(1));
                     }
                 }
             }
@@ -1104,7 +1109,7 @@ void C2_HOOK_FASTCALL MungeEngineNoise(void) {
                 if (the_car->field_0x4d4 > 1.0) {
                     vol = (float)(vol * (1.0 + (the_car->field_0x4d4 - 1.0f) / 12.0f));
                 }
-                S3UpdateSoundSource(gIndexed_outlets[0], -1, the_car->sound_source, (float)(gAction_replay_mode ? 300 : 250), 0, 0, (int)vol, (int)pitch, BR_FIXED_INT(1));
+                S3UpdateSoundSource(gEngine_outlet, -1, the_car->sound_source, (float)(gAction_replay_mode ? 300 : 250), 0, 0, (int)vol, (int)pitch, BR_FIXED_INT(1));
             }
         }
     }

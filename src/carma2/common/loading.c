@@ -3773,7 +3773,7 @@ void C2_HOOK_FASTCALL ReadNonCarMechanicsData(FILE* pF, tNon_car_spec* pNon_car_
                     C2_HOOK_STATIC_ASSERT_STRUCT_OFFSET(tPhysics_object, object_friction, 0x64);
                 } else if (DRStricmp(s, "TUMBLE") == 0) {
                     pNon_car_spec->tumble_factor = GetAScalar(pF);
-                    pNon_car_spec->tumble_threshold = GetAScalar(pF);
+                    pNon_car_spec->tumble_threshold = GetAScalar(pF) / WORLD_SCALE;
                     C2_HOOK_STATIC_ASSERT_STRUCT_OFFSET(tNon_car_spec, tumble_factor, 0xdc);
                     C2_HOOK_STATIC_ASSERT_STRUCT_OFFSET(tNon_car_spec, tumble_threshold, 0xe0);
                 } else if (DRStricmp(s, "WORLD_BALL_JOINT") == 0) {
@@ -3863,8 +3863,8 @@ void C2_HOOK_FASTCALL ReadNonCarMechanicsData(FILE* pF, tNon_car_spec* pNon_car_
                     /* pause at the top */
                     pNon_car_spec->translation_parameters->pause_at_top = GetAnInt(pF);
 
-                    pNon_car_spec->translation_parameters->forward_resistance = (float)exp(0.43 * (double)pNon_car_spec->translation_parameters->forward_resistance);
-                    pNon_car_spec->translation_parameters->reverse_resistance = (float)exp(0.43 * (double)pNon_car_spec->translation_parameters->reverse_resistance);
+                    pNon_car_spec->translation_parameters->forward_resistance = (float)exp(-pNon_car_spec->translation_parameters->forward_resistance * 0.43);
+                    pNon_car_spec->translation_parameters->reverse_resistance = (float)exp(-pNon_car_spec->translation_parameters->reverse_resistance * 0.43);
                 } else if (DRStricmp(s, "RISE_WHEN_HIT") == 0) {
                     pNon_car_spec->flags |= 0x20000;
                 } else if (DRStricmp(s, "RISE_WHEN_DRIVEN_ON") == 0) {

@@ -1,3 +1,6 @@
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 #include "scratch.h"
 
 #include "core/fw/diag.h"
@@ -9,6 +12,9 @@ char scratchString[512] = "SCRATCH";
 
 // FUNCTION: CARMA2_HW 0x00529e80
 void* C2_HOOK_CDECL BrScratchAllocate(br_size_t size) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_SCRATCH); /* MJ: drain before mutation/destruction */
+#endif
 
     if (fw.scratch_inuse != 0) {
         BrFailure("Scratchpad not available");
@@ -29,12 +35,17 @@ void* C2_HOOK_CDECL BrScratchAllocate(br_size_t size) {
 
 // FUNCTION: CARMA2_HW 0x00529ef0
 void C2_HOOK_CDECL BrScratchFree(void* scratch) {
-
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJAssertOwner();
+#endif
     fw.scratch_inuse = 0;
 }
 
 // FUNCTION: CARMA2_HW 0x00529f00
 void C2_HOOK_CDECL BrScratchFlush(void) {
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2VitaMJBarrierSite(C2MJ_SCRATCH); /* MJ: drain before mutation/destruction */
+#endif
 
     if (fw.scratch_inuse != 0) {
         BrFailure("Scratchpad cannot be flushed while in use");

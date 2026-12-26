@@ -33,6 +33,9 @@
 #include "netgame.h"
 
 extern tU8 gNon_car_spec_indices[100];
+#ifndef CARPOCALYPSE2_MATCHING
+extern int gMax_count_non_cars;
+#endif
 
 extern br_quat* C2_HOOK_CDECL BrQuatNormalise(br_quat* q, const br_quat* qq);
 extern br_matrix34* C2_HOOK_CDECL BrQuatToMatrix34(br_matrix34* mat, const br_quat* q);
@@ -368,9 +371,6 @@ void C2_HOOK_FASTCALL FUN_0049a940(void) {
 // GLOBAL: CARMA2_HW 0x0068d954
 int gUNK_0068d954;
 
-// GLOBAL: CARMA2_HW 0x0075bc24
-int gUNK_0075bc24;
-
 int C2_HOOK_FASTCALL FUN_0049d400(void);
 void C2_HOOK_FASTCALL FUN_0049d420(void);
 void C2_HOOK_FASTCALL FadePaletteDown(void);
@@ -383,6 +383,9 @@ void C2_HOOK_FASTCALL ChangeAmbientPratcam(int pIndex);
 void C2_HOOK_FASTCALL FUN_0049bad0(void* pArg1, void* pArg2, int pArg3) {
     int iVar1;
     int iVar2;
+#ifndef CARPOCALYPSE2_MATCHING
+    tCar_spec* sender_car;
+#endif
 
     iVar1 = *(int*)((tU8*)pArg1 + 4);
     if (iVar1 == 4) {
@@ -396,7 +399,7 @@ void C2_HOOK_FASTCALL FUN_0049bad0(void* pArg1, void* pArg2, int pArg3) {
                 if (iVar2 != 0) {
                     NetFullScreenMessage(0xe4, 1);
                 }
-            } while (((gWaiting_for_unpause != 0) && (gUNK_0075bc24 != 2)) &&
+            } while (((gWaiting_for_unpause != 0) && (gProgram_state.prog_status != 2)) &&
                      ((gRace_finished == 0 || (gRace_over_reason != 4))));
             if (iVar1 != 0) {
                 FUN_0049d420();
@@ -414,7 +417,15 @@ void C2_HOOK_FASTCALL FUN_0049bad0(void* pArg1, void* pArg2, int pArg3) {
             return;
         }
         if (iVar1 == 3) {
+#ifndef CARPOCALYPSE2_MATCHING
+            sender_car = NetCarFromPlayerID(*(tPlayer_ID*)((tU8*)pArg2 + 8));
+            if (sender_car == NULL) {
+                return;
+            }
+            KnackerThisCar(sender_car);
+#else
             KnackerThisCar(NetCarFromPlayerID(*(tPlayer_ID*)((tU8*)pArg2 + 8)));
+#endif
             return;
         }
         if (*(int*)((tU8*)gCurrent_net_game + 0x74) >= 3 && *(int*)((tU8*)gCurrent_net_game + 0x74) <= 5) {
@@ -601,11 +612,12 @@ void C2_HOOK_FASTCALL CalcPlayerScores(void) {
                 for (j = 0; j < gNumber_of_net_players; j++) {
                     if (gNet_players[j].wasted == 0) {
                         alive_count++;
+                        other_player_index = j;
                     }
                 }
                 player->score += gScore_winner[10 - alive_count];
                 if (alive_count == 1) {
-                    DeclareWinner(i);
+                    DeclareWinner(other_player_index);
                 } else if (alive_count < 1) {
                     for (j = 0; j < gNumber_of_net_players; j++) {
                         gNet_players[j].field_0x7c++;
@@ -990,6 +1002,53 @@ void C2_HOOK_FASTCALL SetUpNetCarPositions(void) {
     ReenableNetService();
 }
 
+#ifndef CARPOCALYPSE2_MATCHING
+/* The parts behind the object hierarchy must lie inside the message, and the crush vertices must fit
+ * into their place in tPhysics_object (0x2fc up to 0x481). Their meaning depends on the state of the
+ * car, which may differ for a moment between two machines: UpdateCrushVertices looks after that. */
+static int C2CarDataFits(tNet_message_chunk_car_data* pContents) {
+    const tU8* data;
+    const tU8* vertices;
+    int count;
+
+    if (gC2_net_message_end == NULL) {
+        return 1;
+    }
+    data = (const tU8*)pContents->object_hierarchy + GetNetworkDataSize(pContents->object_hierarchy);
+    if (pContents->flags & 8) {
+        data += 0x10;
+    }
+    if (pContents->flags & 1) {
+        vertices = data;
+        if (data >= gC2_net_message_end) {
+            return 0;
+        }
+        count = *data++;
+        if (count > 4) {
+            data += count * 6;
+        } else {
+            while (count > 0) {
+                if (data >= gC2_net_message_end) {
+                    return 0;
+                }
+                data += 1 + *data * 6;
+                count--;
+            }
+        }
+        if (data - vertices > 0x481 - 0x2fc) {
+            return 0;
+        }
+    }
+    if (pContents->flags & 2) {
+        data += 3;
+    }
+    if (pContents->flags & 4) {
+        data += 8;
+    }
+    return data <= gC2_net_message_end;
+}
+#endif
+
 #pragma auto_inline(off)
 // FUNCTION: CARMA2_HW 0x004985f0
 void C2_HOOK_FASTCALL ReceivedCarData(tNet_message_chunk_car_data* pContents) {
@@ -1015,6 +1074,14 @@ void C2_HOOK_FASTCALL ReceivedCarData(tNet_message_chunk_car_data* pContents) {
     if (car->collision_info->message_time > pContents->next_frame_time) {
         return;
     }
+    if (C2_BAD_NETWORK_DATA(pContents->object_hierarchy)) {
+        return;
+    }
+#ifndef CARPOCALYPSE2_MATCHING
+    if (!C2CarDataFits(pContents)) {
+        return;
+    }
+#endif
 
     if (car->disabled != 0) {
         EnableCar(car);
@@ -1181,6 +1248,9 @@ void C2_HOOK_FASTCALL FUN_00498ab0(void* pArg1, tU8* pSrc) {
     int size;
     int i;
 
+    if (C2_BAD_NETWORK_DATA(pSrc + 0x34)) {
+        return;
+    }
     memcpy(*(tU8**)((tU8*)pArg1 + 8) + 0x260, pSrc, 0x34);
     data = pSrc + 0x34;
     size = GetNetworkDataSize(data);
@@ -1226,6 +1296,11 @@ void C2_HOOK_FASTCALL FUN_00498bb0(void) {
 void C2_HOOK_FASTCALL ReceivedNonCarPosition(tNet_message_chunk_non_car_position* pContents) {
     br_actor* actor;
 
+#ifndef CARPOCALYPSE2_MATCHING
+    if (pContents->ID >= gMax_count_non_cars || gProgram_state.track_spec.non_car_list == NULL) {
+        return;
+    }
+#endif
     actor = gProgram_state.track_spec.non_car_list[pContents->ID];
     if (actor != NULL && gNet_mode != eNet_mode_host) {
         BrMatrix34Copy(&actor->t.t.mat, &pContents->mat);
@@ -1254,6 +1329,9 @@ void C2_HOOK_FASTCALL ReceivedNonCar(tNet_message_chunk_non_car* pContents) {
     C2_HOOK_STATIC_ASSERT_STRUCT_OFFSET(tNet_message_chunk_non_car, flags, 0x10);
     C2_HOOK_STATIC_ASSERT_STRUCT_OFFSET(tNet_message_chunk_non_car, object_hierarchy, 0x12);
 
+    if (C2_BAD_NETWORK_DATA(pContents->object_hierarchy)) {
+        return;
+    }
     if (pContents->non_car_id >= (tU32)gProgram_state.track_spec.count_non_cars) {
         return;
     }
@@ -1894,6 +1972,13 @@ void C2_HOOK_FASTCALL SendLocalCarData(tU32 pNext_frame_time) {
 void C2_HOOK_FASTCALL ReceivedRecover(tNet_message_chunk_recover* pContents) {
     int i;
 
+#ifndef CARPOCALYPSE2_MATCHING
+    for (i = 0; i < gNumber_of_net_players; i++) {
+        if (gNet_players[i].ID == pContents->player && gNet_players[i].car == NULL) {
+            return;
+        }
+    }
+#endif
     if (gNet_players[gThis_net_player_index].ID != pContents->player) {
         for (i = 0; i < gNumber_of_net_players; i++) {
             if (gNet_players[i].ID == pContents->player) {
@@ -1913,6 +1998,19 @@ void C2_HOOK_FASTCALL ReceivedCrushSync(tNet_message_chunk_car_crush_sync* pCont
     tU16* pCrush_state;
     int* network_id;
 
+#ifndef CARPOCALYPSE2_MATCHING
+    if (gC2_net_message_end != NULL &&
+            ((tU32)gC2_net_message_end < (tU32)pContents + 12 ||
+             pContents->count > ((tU32)gC2_net_message_end - ((tU32)pContents + 12)) / 8)) {
+        return;
+    }
+    for (i = 0; i < pContents->count; i++) {
+        car = NetCarFromPlayerID(pContents->players[i].player);
+        if (car != NULL && car->car_crush_spec == NULL) {
+            return;
+        }
+    }
+#endif
     i = 0;
     if (pContents->count > 0) {
         pCrush_state = &pContents->players[0].crush_state;
@@ -1963,6 +2061,11 @@ void C2_HOOK_FASTCALL FUN_004984c0(tNet_message_chunk_car_reposition* pContents)
     if (car == NULL) {
         return;
     }
+#ifndef CARPOCALYPSE2_MATCHING
+    if (car->car_master_actor == NULL || car->collision_info == NULL) {
+        return;
+    }
+#endif
     car->active = 0;
     car_matrix = &car->car_master_actor->t.t.mat;
     BrMatrix34RotateY(car_matrix, pContents->angle);

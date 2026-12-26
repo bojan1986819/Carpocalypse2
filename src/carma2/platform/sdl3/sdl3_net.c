@@ -386,7 +386,12 @@ tNet_message *PDNetGetNextMessage(tNet_game_details *pDetails, void **pSender_ad
     sa_len = sizeof(gListen_address); /* FIXME: gListen_address -> gRemote_address */
     msg = NetAllocateMessage(512);
     receive_buffer = (char*)msg;
+#ifndef CARPOCALYPSE2_MATCHING
+    SDL_memset(receive_buffer, 0, 512);
+    res = recvfrom(gSocket, receive_buffer, 512, 0, (struct sockaddr *)&gListen_address, &sa_len);
+#else
     res = recvfrom(gSocket, receive_buffer, 512, 0, (struct sockaddr *)&gListen_address, &sa_len) != SOCKET_ERROR;
+#endif
     if (res == SOCKET_ERROR) {
         WSAGetLastError();
     } else {
@@ -412,6 +417,13 @@ tNet_message *PDNetGetNextMessage(tNet_game_details *pDetails, void **pSender_ad
                     dr_dprintf("PDNetGetNextMessage(): res is %d, received message type %d from '%s', passing up", res, msg->contents.raw.header.type, addr_str);
                     SDL_memcpy(&gLast_received_addr, gPtr_listen_address, sizeof(gLast_received_addr));
                     *pSender_address = &gLast_received_addr;
+#ifndef CARPOCALYPSE2_MATCHING
+                    if (res < (int)sizeof(tNet_message_header)) {
+                        break;
+                    }
+                    gC2_net_received_length = res;
+                    gC2_net_received_message = msg;
+#endif
                     return msg;
             }
         }

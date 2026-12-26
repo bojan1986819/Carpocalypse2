@@ -101,4 +101,4 @@ both passed 60-second desktop tests, with maximum entry allocation 64 KB and
 no pack allocation >=1 MiB. Matching .text/.data are byte-identical to baseline.
 
 Detailed results are appended to
-<local notes>/codex_lazy_twt/PROGRESS.md. No Vita run is implied.
+<local notes>/lazy_twt/PROGRESS.md. No Vita run is implied.

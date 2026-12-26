@@ -5,12 +5,30 @@
 #include "vita_pack.h"
 #include "vita_perf.h"
 #include "vita_glqueue.h"
+#include "vita_modeljobs.h"
 #include <vitaGL.h>
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <SDL3/SDL.h>
 #include <psp2/gxm.h>
+
+/* Count native calls even without detail clocks. In direct mode publish a fine
+ * phase; in queued mode only atomics are touched, never the main-thread stack.
+ * Execution timings include adapter-selected native calls, exclude encoding. */
+#define SPLIT_GL(kind, call) do { \
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner(); \
+    if (!C2_VITA_SPLIT_ACTIVE || C2VitaMJGLWorker) { call; } else { \
+        unsigned c2_kind_ = (kind); \
+        int c2_phase_ = !C2VitaGLQueueActive(); \
+        unsigned long long c2_start_; \
+        if (c2_phase_) C2VitaPhasePush(C2VP_GL_DRAW + c2_kind_); \
+        c2_start_ = C2VitaSplitGLBegin(c2_kind_); \
+        call; \
+        if (c2_start_) C2VitaSplitGLEnd(c2_kind_, c2_start_); \
+        if (c2_phase_) C2VitaPhasePop(); \
+    } \
+} while (0)
 
 #ifndef GL_UNIFORM_BUFFER_BINDING
 #define GL_UNIFORM_BUFFER_BINDING 0x8a28
@@ -30,8 +48,9 @@ static GLuint uniform_buffer, vertex_array;
 static GLint bound_texture_2d(void);
 
 static void tracked_gen_textures(GLsizei count, GLuint* ids) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     int i;
-    glGenTextures(count, ids);
+    SPLIT_GL(3, glGenTextures(count, ids));
     for (i = 0; i < count; ++i) if (ids[i] < TEXTURE_SLOTS) {
         textures[ids[i]].min = GL_NEAREST_MIPMAP_LINEAR;
         textures[ids[i]].mag = GL_LINEAR;
@@ -75,6 +94,7 @@ static unsigned char texture_content(GLsizei w, GLsizei h, GLenum format, GLenum
     return 0;
 }
 static void tracked_tex_parameter(GLenum target, GLenum name, GLint value) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     GLint id = target == GL_TEXTURE_2D ? bound_texture_2d() : -1;
     if (id >= 0 && id < TEXTURE_SLOTS) {
         GLint* slot = NULL;
@@ -91,9 +111,10 @@ static void tracked_tex_parameter(GLenum target, GLenum name, GLint value) {
             textures[id].known |= bit;
         }
     }
-    glTexParameteri(target, name, value);
+    SPLIT_GL(3, glTexParameteri(target, name, value));
 }
 static void texture_parameter(GLenum target, GLenum name, GLint* value) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     GLint id = target == GL_TEXTURE_2D ? bound_texture_2d() : -1;
     *value = 0;
     if (id < 0 || id >= TEXTURE_SLOTS) return;
@@ -105,56 +126,62 @@ static void texture_parameter(GLenum target, GLenum name, GLint* value) {
     }
 }
 static void tracked_bind_buffer(GLenum target, GLuint id) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     if (target == GL_UNIFORM_BUFFER) uniform_buffer = id;
-    glBindBuffer(target, id);
+    SPLIT_GL(3, glBindBuffer(target, id));
 }
 static void tracked_bind_base(GLenum target, GLuint index, GLuint id) {
-    glBindBufferBase(target, index, id);
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+    SPLIT_GL(3, glBindBufferBase(target, index, id));
     /* Native VitaGL updates only the indexed binding. OpenGL also updates the
      * generic binding used by the following BufferData/BufferSubData calls. */
     if (target == GL_UNIFORM_BUFFER) tracked_bind_buffer(target, id);
 }
 static void tracked_bind_vao(GLuint id) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     vertex_array = id;
-    glBindVertexArray(id);
+    SPLIT_GL(3, glBindVertexArray(id));
 }
 static void integer_state(GLenum name, GLint* value) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     if (name == GL_UNIFORM_BUFFER_BINDING) *value = uniform_buffer;
     else if (name == GL_VERTEX_ARRAY_BINDING) *value = vertex_array;
-    else glGetIntegerv(name, value);
+    else SPLIT_GL(3, glGetIntegerv(name, value));
 }
 static GLuint native_shader(GLenum type) {
     return glCreateShader(type == GL_VERTEX_SHADER ? GL_CG_VERTEX_SHADER_EXT : GL_CG_FRAGMENT_SHADER_EXT);
 }
 
-static unsigned int frame_overlay_checks, frame_overlay_empty, frame_overlay_rows;
-static Uint64 frame_overlay_ns;
+static _Atomic unsigned int frame_overlay_checks, frame_overlay_empty, frame_overlay_rows;
+static _Atomic Uint64 frame_overlay_ns;
 static unsigned int frame_draws, frame_vaos, frame_buffer_bytes, frame_upload_bytes, frame_gc_retries;
 static Uint64 frame_buffer_ms, frame_upload_ms, frame_draw_ms, frame_vao_ms, frame_clear_ms, frame_blit_ms, frame_image_ms, frame_mipmap_ms;
 unsigned long long C2VitaGLTicksNS(void) {return (unsigned long long)SDL_GetTicksNS();}
-static unsigned int frame_overlay_scope[17];
+static _Atomic unsigned int frame_overlay_scope[17];
 void C2VitaGLRecordOverlayScope(void) {
     extern unsigned C2VitaPerfActiveMask(void);
     unsigned m = C2VitaPerfActiveMask(), bit;
-    for (bit = 16; bit < 17 && bit != (unsigned)-1; --bit) if (m & (1u << bit)) { ++frame_overlay_scope[bit]; return; }
-    ++frame_overlay_scope[0];
+    for (bit = 16; bit < 17 && bit != (unsigned)-1; --bit) if (m & (1u << bit)) { atomic_fetch_add_explicit(&frame_overlay_scope[bit], 1, memory_order_relaxed); return; }
+    atomic_fetch_add_explicit(&frame_overlay_scope[0], 1, memory_order_relaxed);
 }
-void C2VitaGLRecordOverlayRows(int rows) { frame_overlay_rows += (unsigned)rows; }
+void C2VitaGLRecordOverlayRows(int rows) { atomic_fetch_add_explicit(&frame_overlay_rows, (unsigned)rows, memory_order_relaxed); }
 void C2VitaGLRecordOverlayCheck(int empty, unsigned long long elapsed_ns) {
-    ++frame_overlay_checks;
-    if (empty) ++frame_overlay_empty;
-    frame_overlay_ns += elapsed_ns;
+    atomic_fetch_add_explicit(&frame_overlay_checks, 1, memory_order_relaxed);
+    if (empty) atomic_fetch_add_explicit(&frame_overlay_empty, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&frame_overlay_ns, elapsed_ns, memory_order_relaxed);
 }
 void C2VitaGLLogOverlayBenchmark(unsigned pixels, unsigned long long scalar_ns, unsigned long long vector_ns, int valid) {
     extern void C2VitaLog(const char* format, ...);
     C2VitaLog("OVERLAY SCAN benchmark pixels=%u passes=4 scalar_us=%llu neon_us=%llu valid=%d\n",
         pixels, scalar_ns/1000, vector_ns/1000, valid);
 }
-/* Per-draw wrappers run ~1200 times a frame; a clock read is a kernel call, so
- * only take it on frames whose timings are logged. */
+/* Per-draw clocks are explicitly opt-in, just like the split GL timers. */
 static Uint64 detail_ticks(void) {
-    extern int C2VitaPerfDetail;
-    return C2VitaPerfDetail ? SDL_GetTicks() : 0;
+    return C2_VITA_SPLIT_GL && !C2VitaMJGLWorker ? SDL_GetTicks() : 0;
+}
+static Uint64 detail_elapsed(Uint64 start) {
+    /* Pair timestamps using the decision made at entry. */
+    return start ? SDL_GetTicks() - start : 0;
 }
 /* Last uploaded BRender model / scene uniform state, for the shader variant choice
  * (offsets are pinned by the _Static_asserts in shader_brender.c). */
@@ -176,17 +203,19 @@ static void capture_uniforms(GLenum target, GLintptr offset, GLsizeiptr size, co
     }
 }
 static void measured_buffer_data(GLenum target, GLsizei size, const GLvoid* data, GLenum usage) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     Uint64 start = detail_ticks();
     capture_uniforms(target, 0, size, data);
-    glBufferData(target, size, data, usage);
-    frame_buffer_ms += detail_ticks() - start;
+    SPLIT_GL((target == GL_UNIFORM_BUFFER ? 2u : 1u), glBufferData(target, size, data, usage));
+    frame_buffer_ms += detail_elapsed(start);
     if (size > 0) frame_buffer_bytes += size;
 }
 static void measured_buffer_subdata(GLenum target, GLintptr offset, GLsizeiptr size, const GLvoid* data) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     Uint64 start = detail_ticks();
     capture_uniforms(target, offset, size, data);
-    glBufferSubData(target, offset, size, data);
-    frame_buffer_ms += detail_ticks() - start;
+    SPLIT_GL((target == GL_UNIFORM_BUFFER ? 2u : 1u), glBufferSubData(target, offset, size, data));
+    frame_buffer_ms += detail_elapsed(start);
     if (size > 0) frame_buffer_bytes += size;
 }
 /* BRender shader variants (shader_brender.c builds them lazily). */
@@ -194,9 +223,11 @@ static GLuint brender_main_program, current_program;
 static int brender_active;
 static GLuint (*brender_variant)(unsigned key);
 static unsigned variant_draws, variant_switches, variant_fallbacks, fast_draws, fast_switches;
+static GLuint variant_of_key[256]; /* programs already built and listed in variant_programs */
 void C2VitaGLSetBrenderVariants(GLuint main_program, GLuint (*get)(unsigned key)) {
     brender_main_program = main_program;
     brender_variant = get;
+    memset(variant_of_key, 0, sizeof(variant_of_key));
 }
 /* ids of variant programs already handed out (callers may save and restore one) */
 enum { VARIANT_PROGRAMS = 128 };
@@ -210,9 +241,10 @@ static int is_brender_program(GLuint program) {
     return 0;
 }
 static void tracked_use_program(GLuint program) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     current_program = program;
     brender_active = is_brender_program(program);
-    glUseProgram(program);
+    SPLIT_GL(3, glUseProgram(program));
 }
 static GLint unit0_texture(void);
 static int shadow_blend_off(void);
@@ -234,17 +266,19 @@ static void select_brender_variant(void) {
     }
     if (ubo_model.fog_enabled) key |= 32;
     if (ubo_model.lighting == 1 || ubo_model.prelit == 1) key |= 64;
-    program = brender_variant(key);
-    if (program == 0) { program = brender_main_program; ++variant_fallbacks; }
+    program = variant_of_key[key];
+    if (program != 0) ++variant_draws;
+    else if ((program = brender_variant(key)) == 0) { program = brender_main_program; ++variant_fallbacks; }
     else {
         ++variant_draws;
         if (!is_brender_program(program) && variant_program_count < VARIANT_PROGRAMS)
             variant_programs[variant_program_count++] = program;
+        if (is_brender_program(program)) variant_of_key[key] = program;
     }
     if (program != current_program) {
         ++variant_switches;
         current_program = program;
-        glUseProgram(program);
+        SPLIT_GL(3, glUseProgram(program));
     }
 }
 /* last draw, for the stall monitor (plain stores; read from another thread only for logging) */
@@ -254,13 +288,14 @@ void C2VitaGLStallInfo(unsigned* draws, unsigned* count, unsigned* mode, unsigne
 }
 static GLint unit0_texture(void);
 static void counted_draw(GLenum mode, GLsizei count, GLenum type, const GLvoid* indices) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     Uint64 start = detail_ticks();
     select_brender_variant();
     ++frame_draws;
     stall_draws = frame_draws; stall_count = (unsigned)count; stall_mode = (unsigned)mode;
     stall_program = (unsigned)current_program; stall_texture = (unsigned)unit0_texture();
-    glDrawElements(mode, count, type, indices);
-    frame_draw_ms += detail_ticks() - start;
+    SPLIT_GL(0, glDrawElements(mode, count, type, indices));
+    frame_draw_ms += detail_elapsed(start);
 }
 
 /* GL state shadow. VitaGL emits GXM state commands (depth func/write, cull mode,
@@ -312,68 +347,79 @@ static int culling_disabled(void) {
     return state;
 }
 static void shadow_enable(GLenum cap) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     unsigned char* s;
     if (cap == GL_CULL_FACE && culling_disabled()) return;
     s = shadow_cap(cap);
     if (s != NULL) { if (*s == 2) return; *s = 2; }
-    glEnable(cap);
+    SPLIT_GL(3, glEnable(cap));
 }
 static void shadow_disable(GLenum cap) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     unsigned char* s = shadow_cap(cap);
     if (s != NULL) { if (*s == 1) return; *s = 1; }
-    glDisable(cap);
+    SPLIT_GL(3, glDisable(cap));
 }
 static void shadow_depth_func(GLenum func) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     if (gl_shadow.depth_func == func + 1) return;
     gl_shadow.depth_func = func + 1;
-    glDepthFunc(func);
+    SPLIT_GL(3, glDepthFunc(func));
 }
 static void shadow_depth_mask(GLboolean flag) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     unsigned char v = flag ? 2 : 1;
     if (gl_shadow.depth_mask == v) return;
     gl_shadow.depth_mask = v;
-    glDepthMask(flag);
+    SPLIT_GL(3, glDepthMask(flag));
 }
 static void shadow_front_face(GLenum mode) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     /* set per model draw (winding follows det(mvp)); VitaGL re-applies the cull mode each call */
     if (gl_shadow.front_face == mode + 1) return;
     gl_shadow.front_face = mode + 1;
-    glFrontFace(mode);
+    SPLIT_GL(3, glFrontFace(mode));
 }
 static void shadow_cull_face(GLenum mode) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     if (gl_shadow.cull_mode == mode + 1) return;
     gl_shadow.cull_mode = mode + 1;
-    glCullFace(mode);
+    SPLIT_GL(3, glCullFace(mode));
 }
 static void shadow_colour_mask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     unsigned char m = (unsigned char)(1 + ((r != 0) | (g != 0) << 1 | (b != 0) << 2 | (a != 0) << 3));
     if (gl_shadow.colour_mask == m) return;
     gl_shadow.colour_mask = m;
-    glColorMask(r, g, b, a);
+    SPLIT_GL(3, glColorMask(r, g, b, a));
 }
 static void shadow_polygon_offset(GLfloat factor, GLfloat units) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     if (gl_shadow.offset_valid && gl_shadow.offset_factor == factor && gl_shadow.offset_units == units) return;
     gl_shadow.offset_valid = 1;
     gl_shadow.offset_factor = factor;
     gl_shadow.offset_units = units;
-    glPolygonOffset(factor, units);
+    SPLIT_GL(3, glPolygonOffset(factor, units));
 }
 static void shadow_blend_func_separate(GLenum s_rgb, GLenum d_rgb, GLenum s_a, GLenum d_a) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     if (gl_shadow.blend_valid && gl_shadow.blend_func[0] == s_rgb && gl_shadow.blend_func[1] == d_rgb
             && gl_shadow.blend_func[2] == s_a && gl_shadow.blend_func[3] == d_a) return;
     gl_shadow.blend_valid = 1;
     gl_shadow.blend_func[0] = s_rgb; gl_shadow.blend_func[1] = d_rgb;
     gl_shadow.blend_func[2] = s_a; gl_shadow.blend_func[3] = d_a;
-    glBlendFuncSeparate(s_rgb, d_rgb, s_a, d_a);
+    SPLIT_GL(3, glBlendFuncSeparate(s_rgb, d_rgb, s_a, d_a));
 }
 static void shadow_blend_func(GLenum s, GLenum d) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     shadow_blend_func_separate(s, d, s, d);
 }
 /* Texture bindings are recorded (never skipped) so parameter tracking needs no
  * glGetIntegerv round trip per call. Units stay unknown until the first
  * glActiveTexture through this adapter. */
 static void shadow_active_texture(GLenum unit) {
-    glActiveTexture(unit);
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+    SPLIT_GL(3, glActiveTexture(unit));
     if (unit >= GL_TEXTURE0 && unit < GL_TEXTURE0 + 4 && gl_shadow.units_valid) {
         gl_shadow.active_unit = unit;
     } else if (unit >= GL_TEXTURE0 && unit < GL_TEXTURE0 + 4) {
@@ -381,17 +427,18 @@ static void shadow_active_texture(GLenum unit) {
         unsigned i;
         /* learn every unit's 2D binding once, then restore the requested unit */
         for (i = 0; i < 4; ++i) {
-            glActiveTexture(GL_TEXTURE0 + i);
-            glGetIntegerv(GL_TEXTURE_BINDING_2D, &id);
+            SPLIT_GL(3, glActiveTexture(GL_TEXTURE0 + i));
+            SPLIT_GL(3, glGetIntegerv(GL_TEXTURE_BINDING_2D, &id));
             gl_shadow.bound_2d[i] = (GLuint)id;
         }
-        glActiveTexture(unit);
+        SPLIT_GL(3, glActiveTexture(unit));
         gl_shadow.active_unit = unit;
         gl_shadow.units_valid = 1;
     } else gl_shadow.units_valid = 0;
 }
 static void shadow_bind_texture(GLenum target, GLuint id) {
-    glBindTexture(target, id);
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+    SPLIT_GL(3, glBindTexture(target, id));
     if (target == GL_TEXTURE_2D && gl_shadow.units_valid) gl_shadow.bound_2d[gl_shadow.active_unit - GL_TEXTURE0] = id;
 }
 static GLint unit0_texture(void) {
@@ -400,28 +447,15 @@ static GLint unit0_texture(void) {
 static GLint bound_texture_2d(void) {
     GLint id = 0;
     if (gl_shadow.units_valid) return (GLint)gl_shadow.bound_2d[gl_shadow.active_unit - GL_TEXTURE0];
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &id);
+    SPLIT_GL(3, glGetIntegerv(GL_TEXTURE_BINDING_2D, &id));
     return id;
 }
 extern void vglFastDrawElementsTexture(GLsizei count, const GLvoid* gl_indices);
-/* The next group of a stored model whose material state equals that of the group drawn last except
- * for its texture (gstored.c): binds that texture with the filtering the last one was given and
- * draws, reusing everything else of the last draw in vitaGL (patch 0006); when the texture needs
- * another shader variant it is a normal draw. 0: not possible here (the caller draws normally). */
-int C2VitaGLFastTextureDraw(GLuint texture, GLsizei count, const void* offset) {
-    GLuint last, program;
-    GLint min, mag;
-    Uint64 start;
-    if (!brender_active || brender_variant == NULL || !ubo_model.valid || ubo_model.disable_texture
-            || !gl_shadow.units_valid || gl_shadow.active_unit != GL_TEXTURE0 || texture == 0 || texture >= TEXTURE_SLOTS
-            || C2VitaGLQueueActive()) {
-        return 0;
-    }
-    last = gl_shadow.bound_2d[0];
-    if (last == 0 || last >= TEXTURE_SLOTS || (textures[last].known & 3) != 3) return 0;
-    start = detail_ticks();
-    min = textures[last].min;
-    mag = textures[last].mag;
+/* Runs only on the GL owner: main in direct mode, render thread in queued mode. */
+static int draw_texture(GLuint texture, GLsizei count, const void* offset, GLint min, GLint mag, int normal) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+    GLuint program;
+    Uint64 start = detail_ticks();
     shadow_bind_texture(GL_TEXTURE_2D, texture);
     tracked_tex_parameter(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
     tracked_tex_parameter(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
@@ -430,15 +464,50 @@ int C2VitaGLFastTextureDraw(GLuint texture, GLsizei count, const void* offset) {
     ++frame_draws;
     stall_draws = frame_draws; stall_count = (unsigned)count; stall_mode = GL_TRIANGLES;
     stall_program = (unsigned)current_program; stall_texture = texture;
-    if (current_program != program) { ++fast_switches; glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, offset); }
-    else { ++fast_draws; vglFastDrawElementsTexture(count, offset); }
-    frame_draw_ms += detail_ticks() - start;
+    if (current_program != program) { ++fast_switches; normal = 1; }
+    if (normal) SPLIT_GL(0, glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, offset));
+    else { ++fast_draws; SPLIT_GL(0, vglFastDrawElementsTexture(count, offset)); }
+    frame_draw_ms += detail_elapsed(start);
+    return normal;
+}
+static int queued_texture_draw(unsigned int texture, int count, const void* offset, int min, int mag) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+    /* These are worker-owned conditions. The ordered commands already established the full
+     * draw state, so when reuse is unsafe a normal draw is sufficient (no main-thread guess). */
+    GLuint last = gl_shadow.bound_2d[0];
+    int normal = !brender_active || brender_variant == NULL || !ubo_model.valid || ubo_model.disable_texture
+        || !gl_shadow.units_valid || gl_shadow.active_unit != GL_TEXTURE0 || vertex_array == 0
+        || last == 0 || last >= TEXTURE_SLOTS || (textures[last].known & 3) != 3;
+    if (!gl_shadow.units_valid || gl_shadow.active_unit != GL_TEXTURE0) shadow_active_texture(GL_TEXTURE0);
+    return draw_texture(texture, count, offset, min, mag, normal);
+}
+/* The next group of a stored model whose material state equals that of the group drawn last except
+ * for its texture (gstored.c): binds that texture with the filtering the last one was given and
+ * draws, reusing everything else of the last draw in vitaGL (patch 0006); when the texture needs
+ * another shader variant it is a normal draw. 0: not possible here (the caller draws normally). */
+int C2VitaGLFastTextureDraw(GLuint texture, GLsizei count, const void* offset) {
+    GLuint last;
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+    /* Branch before reading any adapter state: while queued, only the producer mirror is ours.
+     * With the queue stopped this thread owns the original adapter shadow and texture table. */
+    if (C2VitaGLQueueActive()) {
+        if (texture == 0 || texture >= TEXTURE_SLOTS) return 0;
+        return C2VitaGLQueueFastTextureDraw(texture, count, offset, queued_texture_draw);
+    }
+    if (!brender_active || brender_variant == NULL || !ubo_model.valid || ubo_model.disable_texture
+            || !gl_shadow.units_valid || gl_shadow.active_unit != GL_TEXTURE0 || texture == 0 || texture >= TEXTURE_SLOTS) {
+        return 0;
+    }
+    last = gl_shadow.bound_2d[0];
+    if (last == 0 || last >= TEXTURE_SLOTS || (textures[last].known & 3) != 3) return 0;
+    draw_texture(texture, count, offset, textures[last].min, textures[last].mag, 0);
     return 1;
 }
 static void shadow_delete_textures(GLsizei count, const GLuint* ids) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     GLsizei i;
     unsigned u;
-    glDeleteTextures(count, ids);
+    SPLIT_GL(3, glDeleteTextures(count, ids));
     /* VitaGL rebinds units holding a deleted texture to 0, like GL */
     for (i = 0; i < count; ++i) {
         for (u = 0; u < 4; ++u) if (gl_shadow.bound_2d[u] == ids[i]) gl_shadow.bound_2d[u] = 0;
@@ -447,31 +516,39 @@ static void shadow_delete_textures(GLsizei count, const GLuint* ids) {
 }
 static void counted_vaos(GLsizei count, GLuint* ids) {
     Uint64 start = SDL_GetTicks();
-    glGenVertexArrays(count, ids);
+    SPLIT_GL(3, glGenVertexArrays(count, ids));
     frame_vao_ms += SDL_GetTicks() - start;
     if (count > 0) frame_vaos += count;
 }
 static void measured_delete_vaos(GLsizei count, const GLuint* ids) {
     Uint64 start = SDL_GetTicks();
-    glDeleteVertexArrays(count, ids);
+    SPLIT_GL(3, glDeleteVertexArrays(count, ids));
     frame_vao_ms += SDL_GetTicks() - start;
 }
 static void measured_clear(GLbitfield mask) {
     Uint64 start = SDL_GetTicks();
-    glClear(mask);
+    SPLIT_GL(3, glClear(mask));
     frame_clear_ms += SDL_GetTicks() - start;
 }
 static void measured_blit(GLint sx0, GLint sy0, GLint sx1, GLint sy1,
     GLint dx0, GLint dy0, GLint dx1, GLint dy1, GLbitfield mask, GLenum filter) {
     Uint64 start = SDL_GetTicks();
-    glBlitFramebuffer(sx0,sy0,sx1,sy1,dx0,dy0,dx1,dy1,mask,filter);
+    SPLIT_GL(3, glBlitFramebuffer(sx0,sy0,sx1,sy1,dx0,dy0,dx1,dy1,mask,filter));
     frame_blit_ms += SDL_GetTicks() - start;
 }
+extern int C2VitaBenchOn;
+unsigned long long C2VitaBenchGL[12]; /* benchmark totals: frames draws variant_draws variant_switches texture_switches buffer_bytes upload_bytes draw_ms buffer_ms upload_ms vaos swap_ms */
 unsigned C2VitaGLWindowFrames; /* frames so far in the current 120-frame FPS window (test screenshots) */
 /* the time at the last frame swap (C2VitaGLFrameStats): a clock for checks that need no precision */
-unsigned long long C2VitaGLFrameNS;
+_Atomic unsigned long long C2VitaGLFrameNS;
 void C2VitaGLFrameStats(unsigned int frame, int world, unsigned long long interval, unsigned long long swap_ms) {
-    C2VitaGLFrameNS = SDL_GetTicksNS();
+    /* Exchange, rather than load/reset: producer updates during logging belong to the next
+     * interval. Overlay counts may straddle a frame, but none are lost or raced. */
+    unsigned overlay_checks = atomic_exchange_explicit(&frame_overlay_checks, 0, memory_order_relaxed);
+    unsigned overlay_empty = atomic_exchange_explicit(&frame_overlay_empty, 0, memory_order_relaxed);
+    unsigned overlay_rows = atomic_exchange_explicit(&frame_overlay_rows, 0, memory_order_relaxed);
+    Uint64 overlay_ns = atomic_exchange_explicit(&frame_overlay_ns, 0, memory_order_relaxed);
+    atomic_store_explicit(&C2VitaGLFrameNS, SDL_GetTicksNS(), memory_order_relaxed);
     static unsigned int world_frames;
     extern void C2VitaLog(const char* format, ...);
     int logged = frame <= 8 || (world && ++world_frames <= 30) || frame % 600 == 0;
@@ -497,7 +574,12 @@ void C2VitaGLFrameStats(unsigned int frame, int world, unsigned long long interv
                 window_world, (double)GetYon(), (unsigned long long)span, span ? 120000.0 / (double)span : 0.0, (double)span / 120.0,
                 (unsigned)((vgl_c2_swap_endscene_us - end0) / 120), (unsigned)((vgl_c2_swap_queue_us - queue0) / 120),
                 (unsigned)((vgl_c2_swap_gc_us - gc0) / 120), C2VitaABName() != NULL ? C2VitaAB : -1);
-            if (C2VitaABName() != NULL) C2VitaAB = !C2VitaAB; /* in-run A/B: the next window runs the other variant */
+            if (C2VitaABName() != NULL) {
+                if (C2VitaModelJobsEnabled == 3) {
+                    extern void C2VitaABFrameComplete(void);
+                    C2VitaABFrameComplete(); /* main applies after present completes */
+                } else C2VitaAB = !C2VitaAB;
+            }
             window_start = now;
             window_frames = window_world = 0;
             end0 = vgl_c2_swap_endscene_us; queue0 = vgl_c2_swap_queue_us; gc0 = vgl_c2_swap_gc_us;
@@ -511,22 +593,27 @@ void C2VitaGLFrameStats(unsigned int frame, int world, unsigned long long interv
             (unsigned long long)frame_draw_ms, swap_ms, frame_vaos, (unsigned long long)frame_vao_ms,
             (unsigned long long)frame_clear_ms, (unsigned long long)frame_blit_ms,
             (unsigned long long)frame_image_ms, (unsigned long long)frame_mipmap_ms,
-            frame_overlay_checks, frame_overlay_empty, (unsigned long long)(frame_overlay_ns/1000), frame_overlay_rows);
+            overlay_checks, overlay_empty, (unsigned long long)(overlay_ns/1000), overlay_rows);
     {
         char line[256]; int n = 0; unsigned bit;
-        for (bit = 0; bit < 17; ++bit)
-            if (frame_overlay_scope[bit]) n += snprintf(line + n, sizeof(line) - n, " %u:%u", bit, frame_overlay_scope[bit]);
+        for (bit = 0; bit < 17; ++bit) {
+            unsigned count = atomic_exchange_explicit(&frame_overlay_scope[bit], 0, memory_order_relaxed);
+            if (count) n += snprintf(line + n, sizeof(line) - n, " %u:%u", bit, count);
+        }
         line[n] = 0;
         /* only on logged frames: it used to cost an unbuffered memory-card write every frame */
         if (logged) C2VitaLog("VGL OVERLAY checks by innermost scope (bit:count, 0=none 4=render 6=shadows 7=world 8=hud 13=hud_scene 14=geometry 15=redraw):%s\n", line);
-        memset(frame_overlay_scope, 0, sizeof(frame_overlay_scope));
     }
     if (logged)
         C2VitaLog("VITA VARIANT draws=%u fallbacks=%u switches=%u programs=%u texture_only=%u (variant changed %u)\n",
             variant_draws, variant_fallbacks, variant_switches, variant_program_count, fast_draws, fast_switches);
+    if (C2VitaBenchOn) {
+        C2VitaBenchGL[0]++; C2VitaBenchGL[1] += frame_draws; C2VitaBenchGL[2] += variant_draws; C2VitaBenchGL[3] += variant_switches;
+        C2VitaBenchGL[4] += fast_switches; C2VitaBenchGL[5] += frame_buffer_bytes; C2VitaBenchGL[6] += frame_upload_bytes;
+        C2VitaBenchGL[7] += frame_draw_ms; C2VitaBenchGL[8] += frame_buffer_ms; C2VitaBenchGL[9] += frame_upload_ms;
+        C2VitaBenchGL[10] += frame_vaos; C2VitaBenchGL[11] += swap_ms;
+    }
     variant_draws = variant_fallbacks = variant_switches = fast_draws = fast_switches = 0;
-    frame_overlay_checks = frame_overlay_empty = frame_overlay_rows = 0;
-    frame_overlay_ns = 0;
     frame_draws = frame_vaos = frame_buffer_bytes = frame_upload_bytes = frame_gc_retries = 0;
     if (frame == 1 || (world && world_frames == 1)) C2VitaPackCacheLog();
     frame_buffer_ms = frame_upload_ms = frame_draw_ms = frame_vao_ms = frame_clear_ms = frame_blit_ms = frame_image_ms = frame_mipmap_ms = 0;
@@ -544,7 +631,7 @@ static Uint64 texture_begin(const char* operation, GLint level, GLsizei width,
     GLint id = 0;
     extern void C2VitaLog(const char* format, ...);
     if (!texture_trace || ++texture_operations > 512) return 0;
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &id);
+    SPLIT_GL(3, glGetIntegerv(GL_TEXTURE_BINDING_2D, &id));
     C2VitaLog("GPU texture begin #%u %s id=%d level=%d size=%dx%d format=%x type=%x free_vram=%u free_ram=%u\n",
         texture_operations, operation, id, level, width, height, format, type,
         (unsigned)vglMemFree(VGL_MEM_VRAM), (unsigned)vglMemFree(VGL_MEM_RAM));
@@ -558,6 +645,7 @@ static void texture_end(const char* operation, Uint64 start) {
 }
 static void traced_tex_image(GLenum target, GLint level, GLint internal, GLsizei width,
     GLsizei height, GLint border, GLenum format, GLenum type, const GLvoid* data) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     Uint64 start = texture_begin("image", level, width, height, format, type);
     Uint64 upload_start = SDL_GetTicks();
     if (target == GL_TEXTURE_2D && level == 0) {
@@ -568,12 +656,13 @@ static void traced_tex_image(GLenum target, GLint level, GLint internal, GLsizei
             textures[id].h = (unsigned short)height;
         }
     }
-    glTexImage2D(target, level, internal, width, height, border, format, type, data);
+    SPLIT_GL(3, glTexImage2D(target, level, internal, width, height, border, format, type, data));
     frame_image_ms += SDL_GetTicks() - upload_start;
     texture_end("image", start);
 }
 static void traced_tex_subimage(GLenum target, GLint level, GLint x, GLint y,
     GLsizei width, GLsizei height, GLenum format, GLenum type, const GLvoid* data) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     Uint64 start = texture_begin("subimage", level, width, height, format, type);
     Uint64 upload_start = SDL_GetTicks();
     if (target == GL_TEXTURE_2D && level == 0) {
@@ -585,15 +674,16 @@ static void traced_tex_subimage(GLenum target, GLint level, GLint x, GLint y,
             else if (textures[id].content & TEXC_KNOWN) textures[id].content |= c;
         }
     }
-    glTexSubImage2D(target, level, x, y, width, height, format, type, data);
+    SPLIT_GL(3, glTexSubImage2D(target, level, x, y, width, height, format, type, data));
     frame_upload_ms += SDL_GetTicks() - upload_start;
     if (width > 0 && height > 0) frame_upload_bytes += width * height * (type == GL_UNSIGNED_SHORT_5_6_5 ? 2 : 4);
     texture_end("subimage", start);
 }
 static void traced_mipmap(GLenum target) {
+    if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     Uint64 start = texture_begin("mipmap", 0, 0, 0, 0, 0);
     Uint64 mipmap_start = SDL_GetTicks();
-    glGenerateMipmap(target);
+    SPLIT_GL(3, glGenerateMipmap(target));
     /* Native mipmaps use asynchronous GXM transfers, but texture replacement
      * can immediately free/reuse their destination while last_frame is UNUSED.
      * Complete those writes before returning ownership to the caller. A render
@@ -612,8 +702,8 @@ static void traced_mipmap(GLenum target) {
 void C2VitaGLResetBindings(void) {
     C2VitaGLInvalidateState();
     tracked_bind_vao(0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    SPLIT_GL(3, glBindBuffer(GL_ARRAY_BUFFER, 0));
+    SPLIT_GL(3, glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0));
     tracked_bind_buffer(GL_UNIFORM_BUFFER, 0);
 }
 
@@ -700,10 +790,35 @@ static const char* const required[] = {
         "glViewport",
     };
 
+static void split_uniform1f(GLint l, GLfloat v) { SPLIT_GL(2, glUniform1f(l, v)); }
+static void split_uniform1i(GLint l, GLint v) { SPLIT_GL(2, glUniform1i(l, v)); }
+static void split_uniform4f(GLint l, GLfloat a, GLfloat b, GLfloat c, GLfloat d) { SPLIT_GL(2, glUniform4f(l, a, b, c, d)); }
+static void split_uniform_block(GLuint p, GLuint i, GLuint b) { SPLIT_GL(2, glUniformBlockBinding(p, i, b)); }
+static void split_glViewport(GLint x, GLint y, GLsizei w, GLsizei h) { SPLIT_GL(3, glViewport(x,y,w,h)); }
+static void split_glScissor(GLint x, GLint y, GLsizei w, GLsizei h) { SPLIT_GL(3, glScissor(x,y,w,h)); }
+static void split_glBindFramebuffer(GLenum t, GLuint b) { SPLIT_GL(3, glBindFramebuffer(t,b)); }
+static void split_glBindRenderbuffer(GLenum t, GLuint b) { SPLIT_GL(3, glBindRenderbuffer(t,b)); }
+static void split_glTexParameterf(GLenum t, GLenum n, GLfloat v) { SPLIT_GL(3, glTexParameterf(t,n,v)); }
+static void split_glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) { SPLIT_GL(3, glClearColor(r,g,b,a)); }
+static void split_glClearDepth(GLdouble d) { SPLIT_GL(3, glClearDepth(d)); }
+static void split_glPixelStorei(GLenum n, GLint v) { SPLIT_GL(3, glPixelStorei(n,v)); }
+static void split_glPolygonMode(GLenum f, GLenum m) { SPLIT_GL(3, glPolygonMode(f,m)); }
+static void split_glEnableVertexAttribArray(GLuint i) { SPLIT_GL(3, glEnableVertexAttribArray(i)); }
+static void split_glVertexAttribPointer(GLuint i, GLint s, GLenum t, GLboolean n, GLsizei st, const void* p) { SPLIT_GL(3, glVertexAttribPointer(i,s,t,n,st,p)); }
+static void split_glFramebufferTexture2D(GLenum t, GLenum a, GLenum tt, GLuint tex, GLint l) { SPLIT_GL(3, glFramebufferTexture2D(t,a,tt,tex,l)); }
+static void split_glFramebufferRenderbuffer(GLenum t, GLenum a, GLenum rt, GLuint r) { SPLIT_GL(3, glFramebufferRenderbuffer(t,a,rt,r)); }
+static void split_glRenderbufferStorage(GLenum t, GLenum f, GLsizei w, GLsizei h) { SPLIT_GL(3, glRenderbufferStorage(t,f,w,h)); }
+static void split_glGenBuffers(GLsizei n, GLuint* b) { SPLIT_GL(3, glGenBuffers(n,b)); }
+static void split_glDeleteBuffers(GLsizei n, const GLuint* b) { SPLIT_GL(3, glDeleteBuffers(n,b)); }
+static void split_glGenFramebuffers(GLsizei n, GLuint* b) { SPLIT_GL(3, glGenFramebuffers(n,b)); }
+static void split_glDeleteFramebuffers(GLsizei n, const GLuint* b) { SPLIT_GL(3, glDeleteFramebuffers(n,b)); }
+static void split_glGenRenderbuffers(GLsizei n, GLuint* b) { SPLIT_GL(3, glGenRenderbuffers(n,b)); }
+static void split_glDeleteRenderbuffers(GLsizei n, const GLuint* b) { SPLIT_GL(3, glDeleteRenderbuffers(n,b)); }
 static void* vita_gl_lookup(const char* name);
 /* Every entry point goes through the GL command queue (vita_glqueue.c), which hands out its
  * recording/waiting wrappers around the adapters below. */
 void* C2VitaGLGetProcAddress(const char* name) {
+    C2VitaPerfConfigure();
     extern void* C2VitaGLQueueWrap(const char* pName, void* pOriginal);
     void* function = vita_gl_lookup(name);
     return function != NULL ? C2VitaGLQueueWrap(name, function) : NULL;
@@ -712,6 +827,30 @@ void* C2VitaGLGetProcAddress(const char* name) {
 static void* vita_gl_lookup(const char* name) {
     unsigned int i;
 #define PROC(glname, function) if (strcmp(name, glname) == 0) return (void*)function
+    PROC("glViewport", split_glViewport);
+    PROC("glScissor", split_glScissor);
+    PROC("glBindFramebuffer", split_glBindFramebuffer);
+    PROC("glBindRenderbuffer", split_glBindRenderbuffer);
+    PROC("glTexParameterf", split_glTexParameterf);
+    PROC("glClearColor", split_glClearColor);
+    PROC("glClearDepth", split_glClearDepth);
+    PROC("glPixelStorei", split_glPixelStorei);
+    PROC("glPolygonMode", split_glPolygonMode);
+    PROC("glEnableVertexAttribArray", split_glEnableVertexAttribArray);
+    PROC("glVertexAttribPointer", split_glVertexAttribPointer);
+    PROC("glFramebufferTexture2D", split_glFramebufferTexture2D);
+    PROC("glFramebufferRenderbuffer", split_glFramebufferRenderbuffer);
+    PROC("glRenderbufferStorage", split_glRenderbufferStorage);
+    PROC("glGenBuffers", split_glGenBuffers);
+    PROC("glDeleteBuffers", split_glDeleteBuffers);
+    PROC("glGenFramebuffers", split_glGenFramebuffers);
+    PROC("glDeleteFramebuffers", split_glDeleteFramebuffers);
+    PROC("glGenRenderbuffers", split_glGenRenderbuffers);
+    PROC("glDeleteRenderbuffers", split_glDeleteRenderbuffers);
+    PROC("glUniform1f", split_uniform1f);
+    PROC("glUniform1i", split_uniform1i);
+    PROC("glUniform4f", split_uniform4f);
+    PROC("glUniformBlockBinding", split_uniform_block);
     PROC("glGenTextures", tracked_gen_textures);
     PROC("glTexParameteri", tracked_tex_parameter);
     PROC("glGetTexParameteriv", texture_parameter);

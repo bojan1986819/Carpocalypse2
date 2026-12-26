@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix='c2-glyph-') as tmp:
                     'src/carma2/s3/include', 'src/carma2/platform', str(tmp)]
         subprocess.run(['gcc', *arch, '-std=c11', '-O1', '-g', '-Wall',
                         '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
-                        '-DC2_GLYPH_BATCH', '-DCARPOCALYPSE2_FIX_BUGS',
+                        '-DC2_GLYPH_BATCH', '-DC2_HUD_BATCH_TEST', '-DCARPOCALYPSE2_FIX_BUGS',
                         *['-I' + str(root / p) for p in includes],
                         str(root / 'scripts/packaging/tests/vita_glyph_main.c'), '-lm', '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))

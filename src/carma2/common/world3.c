@@ -131,10 +131,28 @@ void C2_HOOK_FASTCALL InitTreeSurgery(void) {
     file = PFfopen(the_path, "rt");
     if (file != NULL) {
         gTree_surgery_pass1_count = GetAnInt(file);
+#ifndef CARPOCALYPSE2_MATCHING
+        if (gTree_surgery_pass1_count > (int)CARPOCALYPSE2_ASIZE(gTree_surgery_pass1)) {
+            /* port: more entries than the table holds */
+            gTree_surgery_pass1_count = 0;
+            gTree_surgery_pass2_count = 0;
+            PFfclose(file);
+            return;
+        }
+#endif
         for (i = 0; i < gTree_surgery_pass1_count; i++) {
             GetAString(file, gTree_surgery_pass1[i].name);
         }
         gTree_surgery_pass2_count = GetAnInt(file);
+#ifndef CARPOCALYPSE2_MATCHING
+        if (gTree_surgery_pass2_count > (int)CARPOCALYPSE2_ASIZE(gTree_surgery_pass2)) {
+            /* port: more entries than the table holds */
+            gTree_surgery_pass1_count = 0;
+            gTree_surgery_pass2_count = 0;
+            PFfclose(file);
+            return;
+        }
+#endif
         for (i = 0; i < gTree_surgery_pass2_count; i++) {
             GetAString(file, gTree_surgery_pass2[i].original);
             GetAString(file, gTree_surgery_pass2[i].replacement);
@@ -237,7 +255,7 @@ void C2_HOOK_FASTCALL MungeTrackModel(br_model* pModel) {
                                                 (pModel->faces[j].material == NULL ||
                                                  !(pModel->faces[j].material->flags & BR_MATF_TWO_SIDED))) ||
                                                d >= -.0001f)) {
-                                pModel->faces[j].flags |= 1 << l;
+                                pModel->faces[i].flags |= 1 << l;
                             }
                         }
                     }
@@ -680,8 +698,22 @@ void C2_HOOK_FASTCALL LoadTrack(const char* pFile_name, tTrack_spec* pTrack_spec
         if (!LoadFlicData(s, &gTrack_flic_buffer, &gTrack_flic_buffer_size)) {
             FatalError(kFatalError_CantFindFile_S, s);
         }
+#ifdef CARPOCALYPSE2_MATCHING
         StartFlic(s, -1, &gTrack_flic_descriptor, gTrack_flic_buffer_size, (tS8*)gTrack_flic_buffer, NULL, 0, 0, 0);
-        flic_pixels = BrMemAllocate((gTrack_flic_descriptor.width + 3) & (~3) * gTrack_flic_descriptor.height, kMem_video_pixels);
+#else
+        /* port: a damaged file must not size the sky buffer */
+        if (StartFlic(s, -1, &gTrack_flic_descriptor, gTrack_flic_buffer_size, (tS8*)gTrack_flic_buffer, NULL, 0, 0, 0) == -1
+                || gTrack_flic_descriptor.width <= 0 || gTrack_flic_descriptor.width > 4096
+                || gTrack_flic_descriptor.height <= 0 || gTrack_flic_descriptor.height > 4096) {
+            FatalError(kFatalError_CantFindFile_S, s);
+        }
+#endif
+#ifndef CARPOCALYPSE2_MATCHING
+        /* port: the pixelmap below has the screen's type, which may take 2 bytes a pixel */
+        flic_pixels = BrMemAllocate(((gTrack_flic_descriptor.width + 3) & ~3) * gTrack_flic_descriptor.height * (gScreen->type == BR_PMT_INDEX_8 ? 1 : 2), kMem_video_pixels);
+#else
+        flic_pixels = BrMemAllocate(((gTrack_flic_descriptor.width + 3) & ~3) * gTrack_flic_descriptor.height, kMem_video_pixels);
+#endif
         sky = DRPixelmapAllocate(gScreen->type, gTrack_flic_descriptor.width, gTrack_flic_descriptor.height, flic_pixels, 0);
         BrMapAdd(sky);
         AssertFlicPixelmap(&gTrack_flic_descriptor, sky);
@@ -911,7 +943,9 @@ void C2_HOOK_FASTCALL LoadTrack(const char* pFile_name, tTrack_spec* pTrack_spec
         /* skid mark material */
         GetAString(f, s);
         str = strtok(s, ".");
-        if (strcmp(str, "NONE") == 0) {
+        if (strcmp(str, "none") == 0) {
+            modifier->skid_mark_material = NULL;
+        } else if (strcmp(str, "NONE") == 0) {
             modifier->skid_mark_material = NULL;
         } else if (strcmp(str, "0") == 0) {
             modifier->skid_mark_material = NULL;
@@ -1311,8 +1345,22 @@ void C2_HOOK_FASTCALL LoadTrack(const char* pFile_name, tTrack_spec* pTrack_spec
         if (!LoadFlicData(s, &gTrack_flic_buffer, &gTrack_flic_buffer_size)) {
             FatalError(kFatalError_CantFindFile_S, s);
         }
+#ifdef CARPOCALYPSE2_MATCHING
         StartFlic(s, -1, &gTrack_flic_descriptor, gTrack_flic_buffer_size, (tS8*)gTrack_flic_buffer, NULL, 0, 0, 0);
+#else
+        /* port: a damaged file must not size the sky buffer */
+        if (StartFlic(s, -1, &gTrack_flic_descriptor, gTrack_flic_buffer_size, (tS8*)gTrack_flic_buffer, NULL, 0, 0, 0) == -1
+                || gTrack_flic_descriptor.width <= 0 || gTrack_flic_descriptor.width > 4096
+                || gTrack_flic_descriptor.height <= 0 || gTrack_flic_descriptor.height > 4096) {
+            FatalError(kFatalError_CantFindFile_S, s);
+        }
+#endif
+#ifndef CARPOCALYPSE2_MATCHING
+        /* port: the pixelmap below has the screen's type, which may take 2 bytes a pixel */
+        flic_pixels = BrMemAllocate(((gTrack_flic_descriptor.width + 3) & ~3) * gTrack_flic_descriptor.height * (gScreen->type == BR_PMT_INDEX_8 ? 1 : 2), kMem_video_pixels);
+#else
         flic_pixels = BrMemAllocate(((gTrack_flic_descriptor.width + 3) & ~3) * gTrack_flic_descriptor.height, kMem_video_pixels);
+#endif
         sky = DRPixelmapAllocate(gScreen->type, gTrack_flic_descriptor.width, gTrack_flic_descriptor.height, flic_pixels, 0);
         BrMapAdd(sky);
         AssertFlicPixelmap(&gTrack_flic_descriptor, sky);

@@ -17,6 +17,11 @@ void C2VitaGLQueueSync(void);
 void C2VitaGLQueueCall(void (*pFunction)(void*), void* pArgument);
 void C2VitaGLQueueDirectFrame(void);
 
+/* Producer-only eligibility uses the queue mirror, never worker-owned adapter state.
+ * pDraw runs on the worker with copied filters; returns nonzero for a normal-draw fallback. */
+typedef int (*tC2VitaGLTextureDraw)(unsigned int texture, int count, const void* offset, int min, int mag);
+int C2VitaGLQueueFastTextureDraw(unsigned int texture, int count, const void* offset, tC2VitaGLTextureDraw pDraw);
+
 /* Queues the frame swap; returns once the previous frame's swap has run (one frame in flight). */
 void C2VitaGLQueueFrame(void (*pSwap)(void*), void* pArgument);
 

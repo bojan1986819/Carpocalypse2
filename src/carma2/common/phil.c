@@ -2,6 +2,12 @@
 
 #include "carpocalypse2_macros.h"
 #include "physics.h"
+#ifndef CARPOCALYPSE2_MATCHING
+#include <stdint.h>
+
+const tU8* gC2_net_message_start;
+const tU8* gC2_net_message_end;
+#endif
 
 extern const br_scalar gFLOAT_0058a3f8;
 extern const br_scalar gFLOAT_0058a40c;
@@ -41,6 +47,65 @@ int gPHIL_enabled = 1;
 // WriteHierarchyNetworkStuff
 
 // GetHierarchyNetworkSize
+
+#ifndef CARPOCALYPSE2_MATCHING
+/* Like GetNetworkDataSize, but -1 for a wrong record type or when the hierarchy does not fit into room bytes. */
+int C2NetworkDataLength(const tU8* data, int room) {
+    int size;
+
+    /* Hierarchy fields can be formed up to 0x34 bytes past a truncated chunk. */
+    if (gC2_net_message_end != NULL
+            && (uintptr_t)data >= (uintptr_t)gC2_net_message_start
+            && ((uintptr_t)data <= (uintptr_t)gC2_net_message_end
+                || (uintptr_t)data - (uintptr_t)gC2_net_message_end <= 0x34)) {
+        uintptr_t remaining;
+        if ((uintptr_t)data >= (uintptr_t)gC2_net_message_end) {
+            return -1;
+        }
+        remaining = (uintptr_t)gC2_net_message_end - (uintptr_t)data;
+        if (remaining < (uintptr_t)(room > 0 ? room : 0)) {
+            room = (int)remaining;
+        }
+    }
+    if (room <= 0) {
+        return -1;
+    }
+    switch (*data & 0xf) {
+    case 0:
+        size = 0x28;
+        break;
+    case 1:
+    case 4:
+        size = 0xc;
+        break;
+    case 2:
+    case 3:
+        size = 0x10;
+        break;
+    default:
+        return -1;
+    }
+    if (size > room) {
+        return -1;
+    }
+    if (*data & 0x80) {
+        const tU8* next;
+        do {
+            int length;
+            if (size >= room) {
+                return -1;
+            }
+            next = data + size;
+            length = C2NetworkDataLength(next, room - size);
+            if (length < 0) {
+                return -1;
+            }
+            size += length;
+        } while (*next & 0x40);
+    }
+    return size;
+}
+#endif
 
 // FUNCTION: CARMA2_HW 0x0049cee0
 int C2_HOOK_FASTCALL GetNetworkDataSize(tU8* pNet_data) {

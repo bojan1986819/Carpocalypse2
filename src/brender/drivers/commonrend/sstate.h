@@ -38,8 +38,17 @@ typedef struct br_renderer_state_stored {
      */
     struct br_renderer *renderer;
 
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+    /* Set whenever state changes (C2StoredStateChanged): covers what same_texture_state compares. */
+    br_uint_64 sort_hash;
+#endif
+
     state_stack state;
 } br_renderer_state_stored;
+
+#if defined(__vita__) && defined(BREND_DRIVER_GL)
+void C2StoredStateChanged(br_renderer_state_stored* stored);
+#endif
 
 #endif
 

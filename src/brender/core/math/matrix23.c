@@ -8,11 +8,18 @@
 #define M(x, y) mat->m[x][y]
 
 
+#ifdef __vita__
+/* port: the drawing core uses these functions while the game moves the cars */
+#define MATTMP_LOCALS br_matrix23 mattmp1_23, mattmp2_23;
+#else
+#define MATTMP_LOCALS
+
 // GLOBAL: CARMA2_HW 0x006b0a20
 br_matrix23 mattmp1_23;
 
 // GLOBAL: CARMA2_HW 0x006b0a38
 br_matrix23 mattmp2_23;
+#endif
 
 // FUNCTION: CARMA2_HW 0x00534ae0
 void C2_HOOK_CDECL BrMatrix23Copy(br_matrix23* A, const br_matrix23* B) {
@@ -209,7 +216,7 @@ void C2_HOOK_CDECL BrMatrix23TApplyV(br_vector2* A, const br_vector2* B, const b
 
 // FUNCTION: CARMA2_HW 0x00534fb0
 void C2_HOOK_CDECL BrMatrix23Pre(br_matrix23* mat, const br_matrix23* A) {
-
+    MATTMP_LOCALS
     BrMatrix23Mul(&mattmp1_23, A, mat);
     mat->m[0][0] = mattmp1_23.m[0][0];
     mat->m[0][1] = mattmp1_23.m[0][1];
@@ -221,14 +228,14 @@ void C2_HOOK_CDECL BrMatrix23Pre(br_matrix23* mat, const br_matrix23* A) {
 
 // FUNCTION: CARMA2_HW 0x00535000
 void C2_HOOK_CDECL BrMatrix23Post(br_matrix23* mat, const br_matrix23* A) {
-
+    MATTMP_LOCALS
     BrMatrix23Mul(&mattmp1_23, mat, A);
     BrMatrix23Copy(mat, &mattmp1_23);
 }
 
 // FUNCTION: CARMA2_HW 0x00535050
 void C2_HOOK_CDECL BrMatrix23PreRotate(br_matrix23* mat, br_angle rz) {
-
+    MATTMP_LOCALS
     BrMatrix23Rotate(&mattmp2_23, rz);
     BrMatrix23Mul(&mattmp1_23, &mattmp2_23, mat);
     BrMatrix23Copy(mat, &mattmp1_23);
@@ -236,7 +243,7 @@ void C2_HOOK_CDECL BrMatrix23PreRotate(br_matrix23* mat, br_angle rz) {
 
 // FUNCTION: CARMA2_HW 0x00535110
 void C2_HOOK_CDECL BrMatrix23PostRotate(br_matrix23* mat, br_angle rz) {
-
+    MATTMP_LOCALS
     BrMatrix23Rotate(&mattmp2_23, rz);
     BrMatrix23Mul(&mattmp1_23, mat, &mattmp2_23);
     BrMatrix23Copy(mat, &mattmp1_23);
@@ -244,7 +251,7 @@ void C2_HOOK_CDECL BrMatrix23PostRotate(br_matrix23* mat, br_angle rz) {
 
 // FUNCTION: CARMA2_HW 0x005351d0
 void C2_HOOK_CDECL BrMatrix23PreTranslate(br_matrix23* mat, br_scalar x, br_scalar y) {
-
+    MATTMP_LOCALS
     BrMatrix23Translate(&mattmp2_23, x, y);
     BrMatrix23Mul(&mattmp1_23, &mattmp2_23, mat);
     BrMatrix23Copy(mat, &mattmp1_23);
@@ -259,7 +266,7 @@ void C2_HOOK_CDECL BrMatrix23PostTranslate(br_matrix23* A, br_scalar x, br_scala
 
 // FUNCTION: CARMA2_HW 0x00535280
 void C2_HOOK_CDECL BrMatrix23PreScale(br_matrix23* mat, br_scalar sx, br_scalar sy) {
-
+    MATTMP_LOCALS
     BrMatrix23Scale(&mattmp2_23, sx, sy);
     BrMatrix23Mul(&mattmp1_23, &mattmp2_23, mat);
     BrMatrix23Copy(mat, &mattmp1_23);
@@ -267,7 +274,7 @@ void C2_HOOK_CDECL BrMatrix23PreScale(br_matrix23* mat, br_scalar sx, br_scalar 
 
 // FUNCTION: CARMA2_HW 0x00535310
 void C2_HOOK_CDECL BrMatrix23PostScale(br_matrix23* mat, br_scalar sx, br_scalar sy) {
-
+    MATTMP_LOCALS
     BrMatrix23Scale(&mattmp2_23, sx, sy);
     BrMatrix23Mul(&mattmp1_23, mat, &mattmp2_23);
     BrMatrix23Copy(mat, &mattmp1_23);
@@ -275,7 +282,7 @@ void C2_HOOK_CDECL BrMatrix23PostScale(br_matrix23* mat, br_scalar sx, br_scalar
 
 // FUNCTION: CARMA2_HW 0x005353a0
 void C2_HOOK_CDECL BrMatrix23PreShearX(br_matrix23* mat, br_scalar sy) {
-
+    MATTMP_LOCALS
     BrMatrix23ShearX(&mattmp2_23, sy);
     BrMatrix23Mul(&mattmp1_23, &mattmp2_23, mat);
     BrMatrix23Copy(mat, &mattmp1_23);
@@ -283,7 +290,7 @@ void C2_HOOK_CDECL BrMatrix23PreShearX(br_matrix23* mat, br_scalar sy) {
 
 // FUNCTION: CARMA2_HW 0x00535430
 void C2_HOOK_CDECL BrMatrix23PostShearX(br_matrix23* mat, br_scalar sy) {
-
+    MATTMP_LOCALS
     BrMatrix23ShearX(&mattmp2_23, sy);
     BrMatrix23Mul(&mattmp1_23, mat, &mattmp2_23);
     BrMatrix23Copy(mat, &mattmp1_23);
@@ -291,7 +298,7 @@ void C2_HOOK_CDECL BrMatrix23PostShearX(br_matrix23* mat, br_scalar sy) {
 
 // FUNCTION: CARMA2_HW 0x005354c0
 void C2_HOOK_CDECL BrMatrix23PreShearY(br_matrix23* mat, br_scalar sx) {
-
+    MATTMP_LOCALS
     BrMatrix23ShearY(&mattmp2_23, sx);
     BrMatrix23Mul(&mattmp1_23, &mattmp2_23, mat);
     BrMatrix23Copy(mat, &mattmp1_23);
@@ -299,7 +306,7 @@ void C2_HOOK_CDECL BrMatrix23PreShearY(br_matrix23* mat, br_scalar sx) {
 
 // FUNCTION: CARMA2_HW 0x00535550
 void C2_HOOK_CDECL BrMatrix23PostShearY(br_matrix23* mat, br_scalar sx) {
-
+    MATTMP_LOCALS
     BrMatrix23ShearY(&mattmp2_23, sx);
     BrMatrix23Mul(&mattmp1_23, mat, &mattmp2_23);
     BrMatrix23Copy(mat, &mattmp1_23);

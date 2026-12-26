@@ -39,6 +39,17 @@
 // GetNetworkDataSize
 extern int C2_HOOK_FASTCALL GetNetworkDataSize(tU8* pNet_data);
 
+/* Port: true when an object hierarchy received from the network has a wrong record type, or is longer than the
+ * space kept for it in tPhysics_object (0x294 up to 0x2fc, where a car's crush data starts). The original trusts the other computer. */
+#ifdef CARPOCALYPSE2_MATCHING
+#define C2_BAD_NETWORK_DATA(data) (0)
+#else
+extern const tU8* gC2_net_message_start;
+extern const tU8* gC2_net_message_end;
+extern int C2NetworkDataLength(const tU8* data, int room);
+#define C2_BAD_NETWORK_DATA(data) (C2NetworkDataLength((const tU8*)(data), 0x2fc - 0x294) < 0)
+#endif
+
 // GetSingleMatrixFromNetworkData
 extern int C2_HOOK_FASTCALL GetSingleMatrixFromNetworkData(tU8* pNet_data, br_matrix34* pMatrix);
 

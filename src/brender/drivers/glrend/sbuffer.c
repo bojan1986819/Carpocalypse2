@@ -1,3 +1,6 @@
+#ifdef __vita__
+#include "../../../carma2/platform/sdl3/vita_modeljobs.h"
+#endif
 #include <string.h>
 /*
  * Stored buffer methods
@@ -101,7 +104,7 @@ static const char* gl_strerror(GLenum err) {
 
 /* ARGB4444 -> RGBA4444 (rotate left by 4) of pm into dst (w x h, packed); returns whether dst changed,
  * and whether any pixel is not opaque. */
-static int convert_argb4444(br_uint_16* dst, const br_pixelmap* pm, br_boolean* has_alpha, br_boolean* partial_alpha) {
+int C2GLConvertARGB4444(br_uint_16* dst, const br_pixelmap* pm, br_boolean* has_alpha, br_boolean* partial_alpha) {
     int w = pm->width, h = pm->height, x, y;
     br_uint_16 changed = 0, alpha = 0xf, partial = 0;
 
@@ -151,13 +154,18 @@ static int convert_argb4444(br_uint_16* dst, const br_pixelmap* pm, br_boolean* 
 extern unsigned long long C2VitaGLTicksNS(void);
 static unsigned long long gUpd_hash_ns, gUpd_expand_ns, gUpd_image_ns, gUpd_mip_ns;
 static unsigned gUpd_count, gUpd_skipped;
-#define UPD_T0() unsigned long long upd_t = C2VitaGLTicksNS()
-#define UPD_T(acc) do { unsigned long long upd_n = C2VitaGLTicksNS(); acc += upd_n - upd_t; upd_t = upd_n; } while (0)
+int C2VitaHUDMapUpdate; /* set around the update of an instrument image (vita_hud.c) */
+extern int C2VitaSlowLog;
+#define UPD_T0() unsigned long long upd_t = C2VitaSlowLog ? C2VitaGLTicksNS() : 0
+#define UPD_T(acc) do { if (C2VitaSlowLog) { unsigned long long upd_n = C2VitaGLTicksNS(); acc += upd_n - upd_t; upd_t = upd_n; } } while (0)
 #else
 #define UPD_T0() ((void)0)
 #define UPD_T(acc) ((void)0)
 #endif
 static br_error updateMemory(br_buffer_stored* self, br_pixelmap* pm) {
+#if defined(__vita__)
+    C2VitaMJBarrier(); /* MJ: owner/lifetime barrier */
+#endif
     GLint internal_format;
     GLenum format, type, err;
     GLsizeiptr elem_bytes;
@@ -210,7 +218,20 @@ static br_error updateMemory(br_buffer_stored* self, br_pixelmap* pm) {
             self->shadow_h = self->shadow != NULL ? h : 0;
         }
         pixels = self->shadow != NULL ? self->shadow : BrScratchAllocate((br_size_t)w * h * sizeof(br_uint_16));
-        changed = convert_argb4444(pixels, pm, &has_alpha, &partial_alpha);
+#ifdef __vita__
+        {
+            extern int C2VitaHUDConverted(const br_pixelmap* map, const br_uint_16** pixels, br_boolean* has_alpha, br_boolean* partial_alpha);
+            const br_uint_16* done; /* converted ahead by the third core */
+            if (C2VitaHUDMapUpdate && C2VitaHUDConverted(pm, &done, &has_alpha, &partial_alpha)) {
+                memcpy(pixels, done, (size_t)w * h * sizeof(br_uint_16));
+                changed = 1;
+            } else {
+                changed = C2GLConvertARGB4444(pixels, pm, &has_alpha, &partial_alpha);
+            }
+        }
+#else
+        changed = C2GLConvertARGB4444(pixels, pm, &has_alpha, &partial_alpha);
+#endif
         UPD_T(gUpd_expand_ns);
         if (!fresh && !changed) {
 #ifdef __vita__
@@ -227,6 +248,11 @@ static br_error updateMemory(br_buffer_stored* self, br_pixelmap* pm) {
 #ifndef __vita__
         glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
 #endif
+#ifdef __vita__
+        /* Replacing part of a texture the GPU has used lately makes vitaGL copy it all first, reading GPU memory
+         * back (1 ms for a 128x128 dial): give it a new image instead, which the GPU itself swizzles. */
+        if (C2VitaHUDMapUpdate) fresh = 1;
+#endif
         if (fresh) {
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, pixels);
         } else {
@@ -235,6 +261,9 @@ static br_error updateMemory(br_buffer_stored* self, br_pixelmap* pm) {
         UPD_T(gUpd_image_ns);
 #ifndef __vita__
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+#endif
+#ifdef __vita__
+        if (!C2VitaHUDMapUpdate) /* the instruments are drawn enlarged: only level 0 is ever sampled */
 #endif
         glGenerateMipmap(GL_TEXTURE_2D);
         UPD_T(gUpd_mip_ns);
@@ -278,6 +307,11 @@ static br_error updateMemory(br_buffer_stored* self, br_pixelmap* pm) {
         do { static int lg; if (lg++ < 4) BrWarning("glrend: updateMemory fail at line %d for '%s' type %d flags %x pixels %p", __LINE__, pm->identifier ? pm->identifier : "?", pm->type, pm->flags, pm->pixels); return BRE_FAIL; } while (0);
     }
 
+#ifdef __vita__
+    /* vitaGL flags state queries it does not know as errors, and nothing clears them any more since GL_CHECK_ERROR()
+     * is off (drv_ip.h): an old one is not this texture's, and ended the game when the menu was opened. */
+    (void)glGetError();
+#endif
     if (self->gl_tex == 0) {
         glGenTextures(1, &self->gl_tex);
         glBindTexture(GL_TEXTURE_2D, self->gl_tex);
@@ -357,6 +391,9 @@ br_error BREND_CMETHOD_DECL(BREND_CLASS(br_buffer_stored_), update)(struct br_bu
 
 void BREND_CMETHOD_DECL(BREND_CLASS(br_buffer_stored_), free)(br_object* _self) {
     br_buffer_stored* self = (br_buffer_stored*)_self;
+#ifdef __vita__
+    C2VitaMJBarrier();
+#endif
 
     glDeleteTextures(1, &self->gl_tex);
     self->gl_tex = 0;

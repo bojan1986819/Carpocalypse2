@@ -41,6 +41,7 @@ static void* cache_malloc(size_t n) {return fail_snapshot?NULL:malloc(n);}
 #include "vita_geometry_cache.h"
 #undef malloc
 void C2VitaLog(const char* s,...) {(void)s;}
+unsigned long long C2VitaFrameNS;
 unsigned long long C2VitaGLTicksNS(void) {static unsigned long long t;return t+=1000;}
 static struct v11model* make(size_t size) {
  struct v11model*m=calloc(1,size);assert(m);m->size=size;m->ngroups=1;

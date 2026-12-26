@@ -8,5 +8,7 @@ void C2VitaVideoShutdown(void);
 void C2VitaVideoLoadingProgress(void);
 void C2VitaVideoPreparingMenu(void);
 void C2VitaVideoSwap(int ready);
+void C2VitaVideoPipelinePrepare(void); /* main, no GL */
+void C2VitaVideoPipelineSwap(int world); /* MJ consumer only */
 
 #endif

@@ -28,6 +28,11 @@
 #include <fcntl.h>
 #include <stddef.h>
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+extern int C2SoundRand(void);
+#define rand C2SoundRand /* the sounds' own series, see common/utility.c */
+#endif
+
 extern int C2_HOOK_FASTCALL PDS3UpdateMidiChannelPitch(tS3_channel* pChannel, int pPitch);
 
 

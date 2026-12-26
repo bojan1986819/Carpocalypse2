@@ -347,6 +347,11 @@ extern void C2_HOOK_FASTCALL NetGuaranteedSendMessageToHost(tNet_game_details* p
 
 tNet_message* C2_HOOK_FASTCALL NetGetNextMessage(tNet_game_details* pDetails, void** pSender_address);
 
+#ifndef CARPOCALYPSE2_MATCHING
+extern int gC2_net_received_length;
+extern tNet_message* gC2_net_received_message;
+#endif
+
 extern void C2_HOOK_FASTCALL ReceivedMessage(tNet_message* pMessage, void* pSender_address, tU32 pReceive_time);
 
 extern void C2_HOOK_FASTCALL CheckCheckSum(tNet_message* pMessage);
