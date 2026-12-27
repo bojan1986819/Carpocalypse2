@@ -7,7 +7,7 @@
 A native **PS Vita** port of *Carmageddon II: Carpocalypse Now* (1998), built on
 the Carpocalypse 2 decompilation by
 [Link4Electronics/Carpocalypse2](https://github.com/Link4Electronics/Carpocalypse2).
-This fork's main focus is the Vita build (v1.3). Along the way it also continued
+This fork's main focus is the Vita build (v1.3.1). Along the way it also continued
 the decompilation, fixed a number of bugs in the game code, and extended the
 PC (Windows) port; see [Changes in this fork](#changes-in-this-fork).
 
@@ -34,7 +34,7 @@ through [SDL3](https://github.com/libsdl-org/SDL).
 
 ### Installation
 
-1. Download `carpocalypse2-vita-v1.3.vpk` from the [Releases](../../releases)
+1. Download `carpocalypse2-vita-v1.3.1.vpk` from the [Releases](../../releases)
    page and install it with VitaShell.
 2. Copy the game files from your PC install to the memory card so that you get:
 
@@ -93,7 +93,7 @@ it at when a race ends is remembered for that vehicle (`CAMZOOM.CFG`).
 - Loading a race still takes several seconds.
 - Big crashes and scenes with many transparent objects can dip below 60 fps for
   a moment.
-- Network play has not been tested between two machines with v1.3.
+- Network play has not been tested between two machines with v1.3.1.
 
 ### Several CPU cores
 
@@ -132,7 +132,17 @@ Host-side checks for the Vita code live in `scripts/packaging/test-vita-*.py`
 and `test-vitagl*.py`. Notes on the HUD text batching are in
 [packaging/vita/glyph-batching.md](packaging/vita/glyph-batching.md).
 
-### Changes since v1.1
+### Changes since v1.3
+
+- **Fixed a fatal error in long sessions**: after about 11 races without leaving
+  the game, loading the next race stopped with "Unable to open file".
+
+### Changes since v1.2 (in v1.3)
+
+- **Widescreen HUD** over the whole width of the display, in its own resolution,
+  with larger letters and a larger mini map (**WIDE HUD** in Options > Graphics).
+
+### Changes since v1.1 (in v1.2)
 
 - **60 fps**: the game now spreads its work over three CPU cores. In a
   scripted 40 second drive on each of the 30 tracks, 28 of them ran at 59.8

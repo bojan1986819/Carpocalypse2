@@ -5932,6 +5932,10 @@ tPed_remap* C2_HOOK_FASTCALL ReadRemap(const char *pFile_name) {
         }
         GetALineAndDontArgue(f, s);
     }
+#ifndef CARPOCALYPSE2_MATCHING
+    /* retail never closes it: a few files stayed open per race, and after about 11 races none could be opened */
+    PFfclose(f);
+#endif
     strcpy(remap->name, pFile_name);
     for (i = 0; ; i++) {
         if (i >= CARPOCALYPSE2_ASIZE(gPed_remaps)) {
