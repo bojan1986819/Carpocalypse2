@@ -4,10 +4,22 @@
 #ifdef __vita__
 #include "vita_modeljobs.h"
 #include "vita_hudjob.h"
+#include "vita_widehud.h"
+/* The texts of the wide HUD go to the display (vita_widehud.h). */
+static void SceneBegin(br_actor* root, br_actor* camera, br_pixelmap* colour, br_pixelmap* depth) {
+    if (C2WideHUD) C2WideHUDSceneBegin(colour);
+    BrZbSceneRenderBegin(root, camera, colour, depth);
+}
+static void SceneEnd(void) {
+    BrZbSceneRenderEnd();
+    C2WideHUDSceneEnd();
+}
 extern void C2VitaLog(const char* format, ...);
 #else
 #include <stdio.h>
 #define C2VitaLog(...) fprintf(stderr, __VA_ARGS__)
+#define SceneBegin BrZbSceneRenderBegin
+#define SceneEnd BrZbSceneRenderEnd
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -71,9 +83,9 @@ int C2VitaTextCacheReplay(const void* key, unsigned bytes) {
     x = pm->origin_x; y = pm->origin_y; bx = pm->base_x; by = pm->base_y; w = pm->width; h = pm->height;
     pm->origin_x = recorded.x; pm->origin_y = recorded.y; pm->base_x = recorded.bx; pm->base_y = recorded.by;
     pm->width = recorded.w; pm->height = recorded.h;
-    BrZbSceneRenderBegin(recorded.root, recorded.camera, recorded.colour, recorded.depth);
+    SceneBegin(recorded.root, recorded.camera, recorded.colour, recorded.depth);
     C2VitaGlyphCacheDraw();
-    BrZbSceneRenderEnd();
+    SceneEnd();
     pm->origin_x = x; pm->origin_y = y; pm->base_x = bx; pm->base_y = by; pm->width = w; pm->height = h;
     return 1;
 }
@@ -103,7 +115,7 @@ void C2VitaTextSceneReopen(void) {
     x = pm->origin_x; y = pm->origin_y; bx = pm->base_x; by = pm->base_y; w = pm->width; h = pm->height;
     pm->origin_x = viewport.x; pm->origin_y = viewport.y; pm->base_x = viewport.bx; pm->base_y = viewport.by;
     pm->width = viewport.w; pm->height = viewport.h;
-    BrZbSceneRenderBegin(scene_root, scene_camera, scene_colour, scene_depth);
+    SceneBegin(scene_root, scene_camera, scene_colour, scene_depth);
     pm->origin_x = x; pm->origin_y = y; pm->base_x = bx; pm->base_y = by; pm->width = w; pm->height = h;
 }
 #endif
@@ -111,7 +123,7 @@ void C2VitaTextBatchFlush(void) {
     if (scene_open) {
         C2VitaGlyphBatchFlush();
         C2VitaGlyphPendingDraw();
-        if (!scene_recorded) BrZbSceneRenderEnd();
+        if (!scene_recorded) SceneEnd();
         scene_open = scene_recorded = 0;
         C2VitaGlyphSceneEnded();
         ++barriers;
@@ -159,7 +171,7 @@ void C2VitaTextSceneRender(br_actor* root, br_actor* camera, br_pixelmap* colour
         }
         if (!scene_recorded)
 #endif
-        BrZbSceneRenderBegin(root,camera,colour,depth);
+        SceneBegin(root,camera,colour,depth);
         scene_open=1;
         ++scenes;
         if (recording && !recorded.scenes++) {

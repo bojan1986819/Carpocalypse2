@@ -180,6 +180,11 @@ static br_error updateMemory(br_buffer_stored* self, br_pixelmap* pm) {
     /* Paletted textures convert at draw time against the current palette, so only the 16-bit
      * types skip an update that would upload the same pixels again. */
     UPD_T0();
+#ifdef __vita__
+    if (pm->type == BR_PMT_RGB_565 && C2VitaHUDMapUpdate) {
+        self->content_valid = BR_FALSE; /* the head-up map: a new image in every frame */
+    } else
+#endif
     if (pm->type == BR_PMT_RGB_565) {
         br_uint_32 hash = pixelmap_content_hash(pm, 2);
         UPD_T(gUpd_hash_ns);
@@ -334,6 +339,10 @@ static br_error updateMemory(br_buffer_stored* self, br_pixelmap* pm) {
         // if paletted, then wait until we are displaying the texture to convert it to 32 bit
         self->paletted_source_dirty = BR_TRUE;
         self->palette_pointer = ObjectDevice(self)->clut;
+#ifdef __vita__
+    } else if (pm->type == BR_PMT_RGB_565 && C2VitaHUDMapUpdate) {
+        glTexImage2D(GL_TEXTURE_2D, 0, internal_format, pm->width, pm->height, 0, format, type, pm->pixels); /* as above */
+#endif
     } else if (pm->type == BR_PMT_RGB_565) {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pm->width, pm->height, format, type, pm->pixels);
     } else {
@@ -346,10 +355,16 @@ static br_error updateMemory(br_buffer_stored* self, br_pixelmap* pm) {
         do { static int lg; if (lg++ < 4) BrWarning("glrend: updateMemory fail at line %d for '%s' type %d flags %x pixels %p", __LINE__, pm->identifier ? pm->identifier : "?", pm->type, pm->flags, pm->pixels); return BRE_FAIL; } while (0);
     }
 
+#ifdef __vita__
+    if (!C2VitaHUDMapUpdate)
+#endif
     glGenerateMipmap(GL_TEXTURE_2D);
 
     self->source = pm;
     self->source_flags = pm->flags;
+#ifdef __vita__
+    if (!C2VitaHUDMapUpdate)
+#endif
     self->content_valid = pm->type == BR_PMT_RGB_565;
 
     glBindTexture(GL_TEXTURE_2D, 0);

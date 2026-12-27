@@ -247,6 +247,9 @@ void C2_HOOK_FASTCALL GetGraphicsSettingsData(tFrontend_spec* pFrontend) {
     }
 #ifndef CARPOCALYPSE2_MATCHING
     SelectThisItemIn(pFrontend, 15, C2PortGetShowFps() ? 54 : 55);
+#ifdef __vita__
+    SelectThisItemIn(pFrontend, 16, C2PortGetWideHud() ? 57 : 58);
+#endif
 #endif
 }
 
@@ -271,6 +274,28 @@ static void AddFpsCounterRow(tFrontend_spec* pFrontend) {
     pFrontend->radios[14].indexLastItem = 55;
     pFrontend->count_radios = 15;
     pFrontend->count_items = 56;
+#ifdef __vita__
+    /* WIDE HUD (items 56..58, radio group 16) */
+    for (i = 0; i < 3; i++) {
+        pFrontend->items[56 + i] = pFrontend->items[53 + i];
+        pFrontend->items[56 + i].y += 20;
+        pFrontend->items[56 + i].y2 += 20;
+    }
+    strcpy(pFrontend->items[56].text, "WIDE HUD");
+    pFrontend->items[57].group = 16;
+    pFrontend->items[58].group = 16;
+    pFrontend->radios[15] = pFrontend->radios[14];
+    pFrontend->radios[15].id = 56;
+    pFrontend->radios[15].indexFirstItem = 57;
+    pFrontend->radios[15].indexLastItem = 58;
+    pFrontend->count_radios = 16;
+    pFrontend->count_items = 59;
+    /* seven rows from ANIMALS on in the room of six */
+    for (i = 58; i >= 38; i--) {
+        pFrontend->items[i].y = pFrontend->items[38].y + (pFrontend->items[i].y - pFrontend->items[38].y) * 17 / 20;
+        pFrontend->items[i].y2 = pFrontend->items[i].y;
+    }
+#endif
 }
 #endif
 
@@ -502,6 +527,9 @@ void C2_HOOK_FASTCALL SetGraphicsSettingsData(tFrontend_spec* pFrontend) {
     }
 #ifndef CARPOCALYPSE2_MATCHING
     C2PortSetShowFps(WhichItemIsSelectedIn(pFrontend, 15) == 54);
+#ifdef __vita__
+    C2PortSetWideHud(WhichItemIsSelectedIn(pFrontend, 16) == 57);
+#endif
 #endif
 
     SaveOptions();

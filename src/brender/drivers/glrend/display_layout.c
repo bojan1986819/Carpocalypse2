@@ -6,6 +6,8 @@ int gGLFrameHasWorld = 0;
  * whole display (uniform zoom, cropped top/bottom) instead of the 4:3 UI area */
 int gGLWideBackdrop = 0;
 int gGLFrameHasWide = 0;
+int gGLHUDNative = 0;
+int gGLPresentedEarly = 0;
 
 void C2GLFitOutput(int width, int height, int* x, int* y, int* w, int* h) {
     if (width < 1) width = 1;

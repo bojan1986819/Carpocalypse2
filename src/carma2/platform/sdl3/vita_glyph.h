@@ -22,6 +22,8 @@ void C2VitaGlyphStringBegin(void);
 void C2VitaGlyphSubmit(br_actor* root, const br_model* model,
     const br_material* material, float x, float y);
 void C2VitaGlyphStringEnd(void);
+extern const br_colour* C2VitaGlyphColours;
+void C2VitaGlyphScale(float pX, float pY); /* size of the letters handed over next; 1, 1 = as made */
 int C2VitaGlyphHasActors(void);
 void C2VitaGlyphClean(void);
 void C2VitaGlyphSceneEnded(void);
@@ -29,6 +31,7 @@ void C2VitaGlyphStats(unsigned* glyphs, unsigned* draws);
 /* Ordered final-text page batching; flush before every non-glyph barrier. */
 int C2VitaGlyphBatchAdd(br_actor* root, br_actor* tree);
 void C2VitaGlyphBatchFlush(void);
+void C2VitaGlyphPendingDraw(void);
 void C2VitaGlyphBatchStats(unsigned* inputs, unsigned* outputs, unsigned* bytes);
 /* A string drawn in the HUD scene just like in the last frame: its runs are used again (1), nothing to lay out.
  * 0: lay it out, then call RecordEnd. */

@@ -6,6 +6,8 @@ extern int gGLWorldRendering;
 extern int gGLFrameHasWorld;
 extern int gGLWideBackdrop;
 extern int gGLFrameHasWide;
+extern int gGLHUDNative;     /* scenes go to the display itself (vita_widehud.h) */
+extern int gGLPresentedEarly; /* the back buffer is on the display already, only the swap is left */
 void C2GLFitOutput(int width, int height, int* x, int* y, int* w, int* h);
 void C2GLUIRect(int width, int height, int* x, int* y, int* w, int* h);
 void C2GLMapMouse(int width, int height, float x, float y, float* gx, float* gy);

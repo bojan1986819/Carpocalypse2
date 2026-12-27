@@ -1,6 +1,7 @@
 #ifdef __vita__
 #include "vita_hudjob.h"
 #include "vita_hud.h"
+#include "vita_widehud.h"
 #include "vita_glyph.h"
 #include "vita_text.h"
 #include "vita_modeljobs.h"
@@ -17,6 +18,7 @@ volatile int C2VitaHUDTailRunning;
 enum { OP_DIAL, OP_UPLOAD, OP_BIND, OP_MATERIAL, OP_MODEL, OP_SCENE, OP_TEXT };
 typedef struct {
     int kind, first, count;
+    int wide; /* C2WideHUD */
     void *a, *b;
     c2_text_scene scene;
     br_scalar depth_offset;
@@ -54,6 +56,7 @@ static hud_op* NewOp(int kind, void* a, void* b) {
     op->first = ref_count;
     op->count = 0;
     op->depth_offset = gScreenZOffset;
+    op->wide = C2WideHUD;
     return op;
 }
 int C2VitaHUDRecordDial(br_pixelmap* map) { return NewOp(OP_DIAL, map, NULL) != NULL; }
@@ -155,6 +158,7 @@ static void RunScene(const hud_op* op) {
     pm->base_x = op->scene.bx; pm->base_y = op->scene.by;
     pm->width = op->scene.w; pm->height = op->scene.h;
     OwnRoot(op->scene.root, op->scene.camera);
+    if (op->wide) C2WideHUDSceneBegin(pm);
     if (op->kind == OP_SCENE) {
         /* BrActorAdd puts each one in front of the others */
         for (i = op->count - 1; i >= 0; i--) {
@@ -174,6 +178,7 @@ static void RunScene(const hud_op* op) {
         }
         BrZbSceneRenderEnd();
     }
+    if (op->wide) C2WideHUDSceneEnd();
     pm->origin_x = x; pm->origin_y = y; pm->base_x = bx; pm->base_y = by; pm->width = w; pm->height = h;
 }
 static void RunOps(void) {

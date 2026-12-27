@@ -7,7 +7,7 @@
 A native **PS Vita** port of *Carmageddon II: Carpocalypse Now* (1998), built on
 the Carpocalypse 2 decompilation by
 [Link4Electronics/Carpocalypse2](https://github.com/Link4Electronics/Carpocalypse2).
-This fork's main focus is the Vita build (v1.2). Along the way it also continued
+This fork's main focus is the Vita build (v1.3). Along the way it also continued
 the decompilation, fixed a number of bugs in the game code, and extended the
 PC (Windows) port; see [Changes in this fork](#changes-in-this-fork).
 
@@ -34,7 +34,7 @@ through [SDL3](https://github.com/libsdl-org/SDL).
 
 ### Installation
 
-1. Download `carpocalypse2-vita-v1.2.vpk` from the [Releases](../../releases)
+1. Download `carpocalypse2-vita-v1.3.vpk` from the [Releases](../../releases)
    page and install it with VitaShell.
 2. Copy the game files from your PC install to the memory card so that you get:
 
@@ -73,13 +73,17 @@ buttons are mapped onto them.
 
 ### Vita options
 
-Options > Graphics has three extra settings on the Vita:
+Options > Graphics has four extra settings on the Vita:
 
 - **FRAME RATE**: 60 FPS (default) or 30 FPS with steady pacing. In the 60 FPS
   mode distant cars and shadows get simpler while a scene is too heavy.
 - **SCENERY CUTOFF**: draw distance 35 (default), 80, 100 or 120. Longer
   distances look better but lower the frame rate on the bigger tracks.
 - **FPS COUNTER**: shows the frame rate under the speedometer while racing.
+- **WIDE HUD**: on (default) spreads the HUD over the whole widescreen display and
+  draws it in the display's own resolution, with a larger mini map. Off brings
+  back the original 4:3 layout, which the full-screen map and network games
+  always use.
 
 The chase camera starts further back for long vehicles, and the zoom you leave
 it at when a race ends is remembered for that vehicle (`CAMZOOM.CFG`).
@@ -89,8 +93,7 @@ it at when a race ends is remembered for that vehicle (`CAMZOOM.CFG`).
 - Loading a race still takes several seconds.
 - Big crashes and scenes with many transparent objects can dip below 60 fps for
   a moment.
-- Network play has not been tested between two machines with v1.2.
-- The HUD is drawn in a 4:3 area in the middle of the widescreen display.
+- Network play has not been tested between two machines with v1.3.
 
 ### Several CPU cores
 

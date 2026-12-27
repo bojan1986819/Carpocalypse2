@@ -269,6 +269,13 @@ void C2VitaGlyphStringEnd(void) {
     run = NULL;
 }
 
+static float glyph_scale_x = 1.f, glyph_scale_y = 1.f;
+const br_colour* C2VitaGlyphColours; /* NULL: those of the model, else the corners' (vita_widehud.c) */
+void C2VitaGlyphScale(float pX, float pY) {
+    glyph_scale_x = pX;
+    glyph_scale_y = pY;
+}
+
 void C2VitaGlyphSubmit(br_actor* root, const br_model* model,
         const br_material* material, float x, float y) {
     const v11group* source = &model->prepared->groups[0];
@@ -297,14 +304,15 @@ void C2VitaGlyphSubmit(br_actor* root, const br_model* model,
         float u = source->vertices[i].map.v[0];
         float v = source->vertices[i].map.v[1];
         *dest = source->vertices[i];
-        dest->p.v[0] += x;
-        dest->p.v[1] -= y;
+        dest->p.v[0] = dest->p.v[0] * glyph_scale_x + x;
+        dest->p.v[1] = dest->p.v[1] * glyph_scale_y - y;
         dest->p.v[2] -= 1.1f;
         dest->map.v[0] = u * material->map_transform.m[0][0]
             + v * material->map_transform.m[1][0] + material->map_transform.m[2][0];
         dest->map.v[1] = u * material->map_transform.m[0][1]
             + v * material->map_transform.m[1][1] + material->map_transform.m[2][1];
-        run->b->colours[vb + i] = source->vertex_colours[i];
+        run->b->colours[vb + i] = C2VitaGlyphColours != NULL ? C2VitaGlyphColours[(v > .5f) * 2 + (u > .5f)]
+            : source->vertex_colours[i];
     }
     for (i = 0; i < source->nfaces; ++i) {
         run->b->faces[fb + i] = source->faces[i];
@@ -324,6 +332,7 @@ void C2VitaGlyphSubmit(br_actor* root, const br_model* model,
         run->input_hash = glyph_hash(run->input_hash, &material->map_transform, sizeof(material->map_transform));
         run->input_hash = glyph_hash(run->input_hash, &x, sizeof(x));
         run->input_hash = glyph_hash(run->input_hash, &y, sizeof(y));
+        run->input_hash = glyph_hash(run->input_hash, &glyph_scale_x, sizeof(glyph_scale_x));
         run->input_hash = glyph_hash(run->input_hash, &source->nvertices, sizeof(source->nvertices));
     }
     ++submitted;

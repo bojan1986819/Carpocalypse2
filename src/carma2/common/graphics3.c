@@ -211,6 +211,27 @@ static __inline void C2_HOOK_FASTCALL ReadMoodMessages(void) {
     }
 }
 
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+#include "sdl3/vita_widehud.h"
+int C2WideMapOn; /* the head-up map is drawn into C2WideMapImage */
+static br_pixelmap wide_markers;
+static int SetWideMarkers(const br_rectangle* pRect) {
+    if (gMini_map == &wide_markers) {
+        gMini_map = NULL;
+    }
+    if (!C2WideMapOn) {
+        return 0;
+    }
+    if (gMini_map != NULL) {
+        BrPixelmapFree(gMini_map);
+    }
+    wide_markers = *C2WideMapMarkers(pRect->x, pRect->y, pRect->w, pRect->h);
+    gMini_map = &wide_markers;
+    gINT_00655f04 = gHeadup_map_x;
+    gINT_00655f08 = gHeadup_map_y;
+    return 1;
+}
+#endif
 // FUNCTION: CARMA2_HW 0x00496e30
 void C2_HOOK_FASTCALL InitMap(void) {
 
@@ -233,10 +254,16 @@ void C2_HOOK_FASTCALL InitMap(void) {
         gHeadup_map_w -= gHeadup_map_w % 4;
         gHeadup_map_w_float = (float)gHeadup_map_w;
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (!C2WideMapOn)
+#endif
     if (gHeadup_map_w > 64) {
         gHeadup_map_w = 64;
         gHeadup_map_w_float = 64.0f;
     }
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    if (!C2WideMapOn)
+#endif
     if (gHeadup_map_h > 64) {
         gHeadup_map_h = 64;
         gHeadup_map_h_float = 64.0f;
@@ -272,6 +299,9 @@ void C2_HOOK_FASTCALL InitMap(void) {
         rect.y = gMini_map_y;
         rect.w = gHeadup_map_w - (gHeadup_map_w + 8) / 8 + 8;
         rect.h = gHeadup_map_h - gHeadup_map_h / 8;
+        if (SetWideMarkers(&rect)) {
+            goto placed;
+        }
         if (gMini_map != NULL && !GLBackResub(gMini_map, gBack_screen, &rect)) {
             BrPixelmapFree(gMini_map);
             gMini_map = NULL;
@@ -295,6 +325,9 @@ void C2_HOOK_FASTCALL InitMap(void) {
     gMini_map->pixels = (br_uint_8*)gMini_map->pixels + gMini_map_y * gMini_map->row_bytes + gMini_map_x;
     gMini_map->base_x = gMini_map_x;
     gMini_map->base_y = 0;
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+placed:
+#endif
     gFLOAT_0068d8a0 = (float)gINT_0074abd4;
     gFLOAT_0068d8a4 = (float)gINT_0074abd0;
     gMini_map_arrow_z = 0.0f;

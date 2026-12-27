@@ -32,6 +32,9 @@
 #if defined(__vita__) || defined(C2_GLYPH_BATCH)
 #include "sdl3/vita_glyph.h"
 #include "sdl3/vita_text.h"
+#ifdef __vita__
+#include "sdl3/vita_widehud.h"
+#endif
 #endif
 
 #define POLYFONT_MATERIAL_STORE_PROPS(MATERIAL, CHARACTER, FONTIDX, COUNTER)  do { (MATERIAL)->user = (void*)(uintptr_t)((CHARACTER) | ((FONTIDX) << 8) | ((COUNTER) << 16)); } while (0)
@@ -994,6 +997,9 @@ void C2_HOOK_FASTCALL CreatePolyFont(const char* pName, int pSize, int pIndex) {
                 BrFailure("BLOODY FONTS :(");
             } else {
 #ifndef CARPOCALYPSE2_MATCHING
+#ifdef __vita__
+                C2WideFontGlyph(pIndex, ascii, map, pSize);
+#endif
                 /* Tint the glyph with this font slot's border colours
                  * (bilinear across the four corners) before packing, so the
                  * text colour matches the retail vertex-colour modulation
@@ -1072,6 +1078,9 @@ void C2_HOOK_FASTCALL CreatePolyFont(const char* pName, int pSize, int pIndex) {
     if (gTexture_maps[gSize_font_texture_pages] != NULL) {
         BrMapUpdate(gTexture_maps[gSize_font_texture_pages], BR_MAPU_ALL);
     }
+#endif
+#ifdef __vita__
+    C2WideFontDone(pIndex);
 #endif
     KillThePixies();
     ClosePackFileAndSetTiffLoading(twt);
@@ -1348,7 +1357,7 @@ void C2_HOOK_FASTCALL PolyFontText(const char *pText, int pX, int pY, int pFont,
 
     text_len = strlen(pText);
 #ifdef __vita__
-    if (!pRender && C2VitaGlyphStringReplay(gString_root_actor, pText, pX, pY, pFont)) {
+    if (!pRender && C2VitaGlyphStringReplay(gString_root_actor, pText, pX, pY, C2WideHUD ? pFont | 256 : pFont)) {
         return;
     }
 #endif
@@ -1358,6 +1367,12 @@ void C2_HOOK_FASTCALL PolyFontText(const char *pText, int pX, int pY, int pFont,
         C2VitaGlyphStringBegin();
 #else
     if (gCount_polyfont_glyph_actors + text_len < (int)CARPOCALYPSE2_ASIZE(gPolyfont_glyph_actors)) {
+#endif
+#ifdef __vita__
+        if (C2WideHUD) {
+            C2WideText(gString_root_actor, pText, pX, pY, pFont, NULL);
+            text_len = 0;
+        }
 #endif
         draw_x = pX;
         draw_y = pY;
@@ -1511,6 +1526,14 @@ void C2_HOOK_FASTCALL TransparentPolyFontText(const char *pText, int pX, int pY,
         tvs[1].v.x = BR_FIXED_INT(255.0 * pOpacity_factor);
         tvs[2].t = BR_NULL_TOKEN;
         tvs[2].v.u32 = 0;
+#ifdef __vita__
+        if (C2WideHUD) {
+            C2VitaGlyphStringBegin();
+            C2WideText(gString_root_actor, pText, pX, pY, pFont, tvs);
+            C2VitaGlyphStringEnd();
+            text_len = 0;
+        }
+#endif
 
         draw_x = (float)pX;
         draw_y = pY;

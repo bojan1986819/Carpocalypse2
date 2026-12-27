@@ -25,6 +25,7 @@
 #ifdef __vita__
 #include "sdl3/vita_hud.h"
 #include "sdl3/vita_hudjob.h"
+#include "sdl3/vita_widehud.h"
 #endif
 #endif
 
@@ -382,6 +383,11 @@ void C2_HOOK_FASTCALL StopRenderingHeadups(void) {
     }
     for (i = 0; i < gHud_actor_storage_size; i++) {
         a = gHud_actor_storage[i];
+#ifdef __vita__
+        if (C2WideHUD && a != NULL && a->prev == NULL) {
+            a = gHud_actor_storage[i] = C2WideHUDActor(a, i);
+        }
+#endif
         if (a != NULL && a->prev == NULL) {
             BrActorAdd(gHUD_root, a);
         }
@@ -404,7 +410,15 @@ void C2_HOOK_FASTCALL StopRenderingHeadups(void) {
             && !C2VitaHUDRecordScene(gHUD_root, gHUD_camera, gRender_screen, gDepth_buffer, gString_root_actor))
 #endif
 #endif
+#ifdef __vita__
+    {
+        if (C2WideHUD) C2WideHUDSceneBegin(gRender_screen);
+        BrZbSceneRender(gHUD_root, gHUD_camera, gRender_screen, gDepth_buffer);
+        if (C2WideHUD) C2WideHUDSceneEnd();
+    }
+#else
     BrZbSceneRender(gHUD_root, gHUD_camera, gRender_screen, gDepth_buffer);
+#endif
 #ifdef __vita__
     C2VitaPerfEnd(C2VP_HUD_GEOMETRY);
     C2VitaPhasePush(C2VP_H_STOPPOST);
@@ -433,6 +447,9 @@ void C2_HOOK_FASTCALL StopRenderingHeadups(void) {
     C2VitaPerfBegin(C2VP_HUD_REDRAW);
 #endif
     RedrawHeadupTexts(GetTotalTime());
+#ifdef __vita__
+    C2WideHUD = 0;
+#endif
 #ifdef __vita__
     C2VitaPerfEnd(C2VP_HUD_REDRAW);
 #endif

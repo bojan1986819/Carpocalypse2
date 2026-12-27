@@ -151,6 +151,12 @@ void GLBackViewport(br_device_pixelmap* self, int* x, int* y, int* w, int* h) {
     br_device_pixelmap* root = root_of(self);
     int s = GLBackScale(root);
 #ifdef __vita__
+    if (gGLHUDNative) {
+        *x = *y = 0;
+        *w = 960;
+        *h = 544;
+        return;
+    }
     if (C2VitaMJIsWorker() && self == mj_overlay_current) {
         *x = mj_overlay_vp[0]; *y = mj_overlay_vp[1];
         *w = mj_overlay_vp[2]; *h = mj_overlay_vp[3];
@@ -286,6 +292,13 @@ void GLBackBindTarget(br_device_pixelmap* self) {
 #ifdef __vita__
     C2VitaMJBarrierSite(C2MJ_PIXELMAP); /* MJ: direct pixelmap/overlay GL */
     if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
+#endif
+#ifdef __vita__
+    if (gGLHUDNative) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        return;
+    }
+    gGLPresentedEarly = 0; /* something new in the back buffer: present it again */
 #endif
     glBindFramebuffer(GL_FRAMEBUFFER, root_of(self)->asBack.glFbo);
 }

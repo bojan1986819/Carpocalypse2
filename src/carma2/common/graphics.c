@@ -545,6 +545,7 @@ void C2_HOOK_FASTCALL CalculateWobblitude(tU32 pThe_time) {
 extern void C2TrackBatchCheckAhead(void);
 #include "sdl3/vita_hud.h"
 #include "sdl3/vita_hudjob.h"
+#include "sdl3/vita_widehud.h"
 extern int C2TintedPolysVisible(void);
 /* Port (C2_TEST_MODELJOBS=4 with C2_TEST_DEFERHUD=1): a race frame's HUD and present are owed until
  * the next RenderAFrame (or the next present from anywhere else). The main loop's game logic for
@@ -641,6 +642,9 @@ c2_world_half:
     gCount_polyfont_glyph_actors = 0;
     gHud_actor_storage_size = 0;
     gRender_poly_text = 0;
+#if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
+    C2WideHUD = C2WideHUDNow();
+#endif
     MapStuffBeforeRender();
     if (!gAction_replay_mode && gProgram_state.new_view == eView_undefined) {
         int j;

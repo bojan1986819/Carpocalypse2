@@ -28,6 +28,7 @@
 #ifdef __vita__
 #include "sdl3/vita_hud.h"
 #include "sdl3/vita_hudjob.h"
+#include "sdl3/vita_widehud.h"
 #include "sdl3/vita_helper.h"
 
 #include "sdl3/vita_controls.h"
@@ -1210,6 +1211,33 @@ static void PrepareMapImage(void) {
 }
 #ifdef __vita__
 static int map_prepared;
+static int map_wide = -1; /* the layout gHeadup_map_* are set for */
+static struct { int x, y, w, h; } map_original;
+/* The head-up map's place and size for the coming HUD: in the wide layout (vita_widehud.h) it is drawn into an
+ * image of its own, from its top left corner on. */
+static void C2WideMapLayout(void) {
+    const int wide = C2WideHUDNow();
+    if (wide == map_wide || (map_wide < 0 && !wide)) {
+        return;
+    }
+    if (wide) {
+        map_original.x = gHeadup_map_x;
+        map_original.y = gHeadup_map_y;
+        map_original.w = gHeadup_map_w;
+        map_original.h = gHeadup_map_h;
+    }
+    map_wide = wide;
+    gHeadup_map_x_float = (float)(wide ? 0 : map_original.x);
+    gHeadup_map_y_float = (float)(wide ? 0 : map_original.y);
+    gHeadup_map_w_float = (float)(wide ? C2_WIDEMAP_SIZE : map_original.w);
+    gHeadup_map_h_float = (float)(wide ? C2_WIDEMAP_SIZE : map_original.h);
+    if (gMap_overlay != NULL) {
+        BrPixelmapFree(gMap_overlay);
+        gMap_overlay = NULL;
+    }
+    C2WideMapOn = wide;
+    InitMap();
+}
 /* The rotated map, with nothing below it: it overwrites its rectangle of the back screen. */
 static struct {
     tU16* pixels;
@@ -1254,6 +1282,7 @@ void C2VitaHUDAheadStart(tU32 pThe_time) {
     C2VitaHUDAheadWait();
     C2VitaHUDAheadMapWait();
     hud_ahead.time = pThe_time;
+    C2WideMapLayout();
     hud_ahead.instruments_done = map_prepared = map_rotated.ready = map_rotated.w = 0;
     /* only the dial with its digits is an image: a needle or texts go to the screen */
     hud_ahead.instruments = gCar_to_view != NULL && gHeadup_detail_level != 0 && gHeadup_detail_level != 3
@@ -1405,9 +1434,17 @@ void C2_HOOK_FASTCALL MapOverlay(void) {
     tU32 the_time;
     br_uint_16 original_base_x;
     br_vector3 player_pos;
+    br_pixelmap* screen = gBack_screen;
 
 #ifdef __vita__
     C2VitaHUDAheadMapWait();
+    if (map_wide != C2WideHUD && !(map_wide < 0 && !C2WideHUD)) {
+        C2WideMapLayout();
+        map_prepared = map_rotated.ready = 0;
+    }
+    if (C2WideHUD) {
+        screen = C2WideMapImage();
+    }
     if (map_prepared) {
         map_prepared = 0;
     } else
@@ -1420,8 +1457,12 @@ void C2_HOOK_FASTCALL MapOverlay(void) {
          * arrow and markers through gMini_map): the GL driver flushes only that part of the 2D
          * overlay (backbuf.c), with a margin */
         extern void C2GLOverlayHint(int x, int y, int w, int h);
+        if (!C2WideHUD)
         C2GLOverlayHint(gHeadup_map_x - 32, gHeadup_map_y - 32, gHeadup_map_w + 8 + 64, gHeadup_map_h + 64);
     }
+#endif
+#ifdef __vita__
+    if (!C2WideHUD)
 #endif
     PossibleLock(1);
 #ifdef __vita__
@@ -1433,13 +1474,13 @@ void C2_HOOK_FASTCALL MapOverlay(void) {
             int y;
             map_rotated.ready = 0;
             for (y = 0; y < map_rotated.h; y++) {
-                memcpy((tU8*)gBack_screen->pixels + (gHeadup_map_y + y) * gBack_screen->row_bytes + (gHeadup_map_x + 8) * 2,
+                memcpy((tU8*)screen->pixels + (gHeadup_map_y + y) * screen->row_bytes + (gHeadup_map_x + 8) * 2,
                     map_rotated.pixels + y * map_rotated.w, map_rotated.w * sizeof(tU16));
             }
         } else
 #endif
         DRPixelmapRotatedAndFeatheredCopy(&gMatrix23_0068c880,
-            gBack_screen,
+            screen,
             gHeadup_map_x + 8, gHeadup_map_y,
             gMap_overlay,
             gINT_0068d890 + gINT_0074ab8c, gINT_0068c858 + gINT_0074ab88,
@@ -1472,10 +1513,17 @@ void C2_HOOK_FASTCALL MapOverlay(void) {
         player_pos.v[0] = (float)(gHeadup_map_w / 2 + gHeadup_map_x + 8);
         player_pos.v[1] = (float)(gHeadup_map_h / 2 + gHeadup_map_y);
         player_pos.v[2] = gMini_map_arrow_z;
-        DrawArrow(gBack_screen, 0, &player_pos, CarArrowColour(&gProgram_state.current_car, eVehicle_self));
+        DrawArrow(screen, 0, &player_pos, CarArrowColour(&gProgram_state.current_car, eVehicle_self));
     }
     DoNearestOpponentRelativeheightMarkerStuff(gMini_map);
     gMini_map->base_x = original_base_x;
+#ifdef __vita__
+    if (C2WideHUD) {
+        if (gMini_map_visible) {
+            C2WideMapDraw();
+        }
+    } else
+#endif
     PossibleUnlock(1);
 #if defined(__vita__) && !defined(CARPOCALYPSE2_MATCHING)
     {
@@ -3261,6 +3309,7 @@ void C2_HOOK_FASTCALL RedrawHeadupTexts(tU32 pThe_time) {
     unsigned long long t0 = C2VitaNowNS();
     memset(&C2VitaTextCost, 0, sizeof(C2VitaTextCost));
     redraws++;
+    key[at++] = (unsigned char)(1 + C2WideHUD);
     for (i = 0; i < (int)CARPOCALYPSE2_ASIZE(gHeadups); i++) {
         the_headup = &gHeadups[i];
         show[i] = (the_headup->type == eHeadup_text || the_headup->type == eHeadup_coloured_text)

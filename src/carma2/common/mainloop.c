@@ -854,6 +854,15 @@ static void TestDrive(void) {
             }
         }
         gTest_bench_frame = ++frame;
+        if (getenv("C2_TEST_HUDSWITCH") != NULL) { /* full map, HUD layout and cockpit back and forth */
+            extern void C2_HOOK_FASTCALL ToggleMap(void);
+            extern void C2_HOOK_FASTCALL ToggleCockpit(void);
+            extern void C2PortSetWideHud(int pOn);
+            if (frame == 90 || frame == 150 || frame == 450 || frame == 510) ToggleMap();
+            if (frame == 210 || frame == 450) C2PortSetWideHud(0);
+            if (frame == 270 || frame == 510) C2PortSetWideHud(1);
+            if (frame == 330 || frame == 390) ToggleCockpit();
+        }
         if (gTimer < 120000) {
             gTimer = 120000;
         }

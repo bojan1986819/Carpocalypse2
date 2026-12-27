@@ -332,6 +332,32 @@ static void mj_present_execute(const void* payload) {
     C2VitaVideoPipelineSwap(job->world);
     GL_CHECK_ERROR();
 }
+/* Puts the finished world on the display before the swap; what is drawn with gGLHUDNative set then goes over it in
+ * the display's own resolution. */
+void C2GLPresentEarly(br_pixelmap* pBack) {
+    br_device_pixelmap* back = (br_device_pixelmap*)pBack;
+    br_device_pixelmap* root = back->root != NULL ? back->root : back;
+    extern void C2VitaDriverStateInvalidate(void);
+    int x, y;
+    float wm, hm;
+    if (gGLPresentedEarly) return;
+    C2VitaMJBarrierSite(C2MJ_PRESENT);
+    GLBackFlushOverlay(back);
+    DevicePixelmapGLGetViewport(root->screen, &x, &y, &wm, &hm);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.f, 0.f, 0.f, 1.f);
+    glDepthMask(GL_TRUE); /* the HUD starts with an empty depth buffer, else it is hidden by that of the last frame */
+    glClearDepth(1.0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, root->asBack.glFbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBlitFramebuffer(0, 0, root->pm_width * GLBackScale(root), root->pm_height * GLBackScale(root),
+        x, y, x + (int)(root->screen->pm_width * wm), y + (int)(root->screen->pm_height * hm), GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    C2VitaDriverStateInvalidate();
+    gGLPresentedEarly = 1;
+}
 static int mj_present_submit(br_device_pixelmap* self, br_device_pixelmap* src) {
     mj_present job;
     float wm, hm;
@@ -361,7 +387,7 @@ br_error BR_CMETHOD_DECL(br_device_pixelmap_glf, doubleBuffer)(br_device_pixelma
 #ifdef __vita__
     if (C2VitaMJPipeline() && self != src && ObjectDevice(src) == self->device
         && self->use_type == BRT_NONE && src->use_type == BRT_OFFSCREEN
-        && gGLFrameHasWorld && mj_present_submit(self, src)) return BRE_OK;
+        && gGLFrameHasWorld && !gGLPresentedEarly && mj_present_submit(self, src)) return BRE_OK;
     C2VitaMJBarrierSite(C2MJ_PRESENT); /* synchronous/menu/unsupported present */
     if (C2VitaMJDeferredChecks) C2VitaMJAssertOwner();
     if (C2VitaModelJobsEnabled == 3) C2VitaMJInlineRemainder();
@@ -383,6 +409,11 @@ br_error BR_CMETHOD_DECL(br_device_pixelmap_glf, doubleBuffer)(br_device_pixelma
     // ensure all dirty pixel writes have been flushed
     BrPixelmapFlush((br_pixelmap*)src);
 
+#ifdef __vita__
+    if (gGLPresentedEarly) {
+        gGLPresentedEarly = 0;
+    } else
+#endif
     /* port: draw the back buffer's FBO texture to the window (FBO rows are bottom-up) */
     {
         int x, y;
