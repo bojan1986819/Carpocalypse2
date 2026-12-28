@@ -1458,7 +1458,7 @@ void C2_HOOK_FASTCALL ReadPedSpecs(FILE* pF) {
         }
         if (len - 4 < 8) {
             strcpy(s2, spec->spawn_material->identifier);
-            strcpy(&s2[len], "xxxxxxxx.MAT");
+            strcpy(&s2[len - 4], "xxxxxxxx.MAT");
             BrResFree(spec->spawn_material->identifier);
             spec->spawn_material->identifier = BrResStrDup(spec->spawn_material, s2);
         }

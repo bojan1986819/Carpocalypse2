@@ -450,9 +450,9 @@ int C2VitaOpenBootLog(void) {
     void* allocation;
     int written;
 #ifdef C2_VITA_UNCAPPED
-    static const char heading[] = "C2 Vita startup diagnostic v1.3.1 UNCAPPED; native boot log\n";
+    static const char heading[] = "C2 Vita startup diagnostic v1.3.2 UNCAPPED; native boot log\n";
 #else
-    static const char heading[] = "C2 Vita startup diagnostic v1.3.1; native boot log\n";
+    static const char heading[] = "C2 Vita startup diagnostic v1.3.2; native boot log\n";
 #endif
     if (boot_log_ready) return 1;
     mkdir_data = sceIoMkdir("ux0:/data", 0777);
